@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-13
+
 ### Added
 
 - **`syntara fit` - a hardware-aware fitting system for GGUF models.** It
