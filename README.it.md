@@ -34,7 +34,7 @@ ma non ridefinire il modello di nascosto.
 
 ```
 $ ./syntara chat
-  🐦 syntara v1.12.0 — GLM-5.2 · 744B MoE · int4 · streaming CPU
+  🐦 syntara v1.0.9 — GLM-5.2 · 744B MoE · int4 · streaming CPU
   ✓ ready in 32s · resident 9.9 GB
   › ciao!
   ◆ Ciao! 😊 Come posso aiutarti oggi?

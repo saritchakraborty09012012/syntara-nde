@@ -84,6 +84,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Every component now reports one version.** The Python package/CLI
+  (`0.2.0`), the web UI (`0.1.0`) and the C launcher (`1.12.0`) each carried a
+  different number while only the desktop app matched the latest release tag.
+  All four now declare `1.0.9`, and the README banners and the site's
+  "Currently shipping" line follow `c/version.py` (a contract test ties them
+  together).
 - **The menu sidebar opens as an overlay instead of re-flowing the grid.**
   The 92 px rail is now always the resting state; the menu button floats the
   full sidebar over a backdrop (the same treatment as the sessions sidebar),
