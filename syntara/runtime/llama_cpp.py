@@ -212,16 +212,20 @@ class LlamaCppRuntime:
         tight = not self._repack_fits()
         if tight:
             argv.append("--no-repack")
-        if ctx >= 8192 or tight:
+        if ctx >= 8192:
             # q8_0 KV is near-lossless and halves the attention cache; at long
             # agent contexts it is also faster (less KV traffic per token).
+            # Not on "tight RAM": the model's head width decides whether q8_0
+            # is even legal (a 16-wide head cannot hold 32-value blocks), and
+            # that is only worth trading when the context is actually long.
             if not help_text or "--cache-type-k" in help_text:
                 argv += ["--cache-type-k", "q8_0",
                          "--cache-type-v", "q8_0"]
         if "--cache-ram" in help_text:
-            # b11321 defaults the saved-prompt pool to 8 GiB; on a tight host
-            # that silently competes with the mmap working set.
-            argv += ["--cache-ram", "0" if tight else "1024"]
+            # b11321 defaults the saved-prompt pool to 8 GiB. Cap it on small
+            # hosts, but never to 0: agent turns reuse the whole prefix and a
+            # disabled prompt cache turns every turn into a full re-prefill.
+            argv += ["--cache-ram", "1024"]
         return argv
 
     def load(self) -> None:

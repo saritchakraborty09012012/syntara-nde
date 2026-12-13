@@ -667,6 +667,49 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fit(args: argparse.Namespace) -> int:
+    """Fit a GGUF to this machine: keep it when it fits, requantize if not."""
+    from . import fit as fit_mod
+
+    try:
+        plan = fit_mod.plan_for_model(args.model, current_quant=args.quant)
+    except fit_mod.FitError as error:
+        print(f"syntara: {error}", file=sys.stderr)
+        return 1
+    if args.quant:
+        plan["target_quant"] = args.quant.upper()
+        plan["action"] = "quantize"
+    if args.json:
+        print(json.dumps(plan, indent=2, default=str, ensure_ascii=False))
+    else:
+        print(f"model   : {plan['path']}  ({plan['model_gb']:.1f} GB, "
+              f"~{plan['source_bpw'] or '?'} bpw)")
+        print(f"host    : {plan['available_gb'] or '?'} GB available RAM -> "
+              f"{plan['usable_gb'] or '?'} GB usable")
+        print(f"verdict : {plan['reason']}")
+        if plan["action"] == "quantize":
+            print(f"target  : {plan['target_quant']} "
+                  f"(~{plan['estimated_gb']} GB estimated)")
+    if plan["action"] != "quantize":
+        return 0
+    if not args.yes:
+        if not args.json:
+            print("nothing was changed; rerun with --yes to produce the "
+                  "smaller model")
+        return 0
+    try:
+        result = fit_mod.quantize(args.model, plan["target_quant"],
+                                  max_buffer_mb=args.max_buffer_mb,
+                                  force=args.force)
+    except fit_mod.FitError as error:
+        print(f"syntara: {error}", file=sys.stderr)
+        return 1
+    print(f"wrote {result['output']} ({result['gb']} GB, saved "
+          f"{result['saved_gb']} GB)")
+    print(f"import it with: syntara library add \"{result['output']}\"")
+    return 0
+
+
 def _cmd_prepare(args: argparse.Namespace) -> int:
     """Run (or resume) the preparation pipeline; --verify checks integrity."""
     from pathlib import Path
@@ -959,6 +1002,22 @@ def build_parser() -> argparse.ArgumentParser:
                       help="context window to plan for (default: "
                            "min(4096, model context))")
 
+    fit = sub.add_parser(
+        "fit", parents=[common],
+        help="Fit a GGUF to this machine: keep it if it fits, otherwise "
+             "requantize to a smaller file (source is never modified)")
+    fit.add_argument("--model", required=True, help="path to a .gguf file")
+    fit.add_argument("--quant", default=None,
+                     help="force a target quantization (default: choose the "
+                          "largest one that fits)")
+    fit.add_argument("--yes", action="store_true",
+                     help="actually run the quantizer (default: report only)")
+    fit.add_argument("--force", action="store_true",
+                     help="replace an existing output file")
+    fit.add_argument("--max-buffer-mb", type=int, default=256,
+                     help="quantizer working buffer in MB (default: 256; "
+                          "small keeps it runnable on a 4 GB host)")
+
     prepare = sub.add_parser(
         "prepare", parents=[common],
         help="Prepare a model: inspect, analyze, validate, optionally "
@@ -1106,6 +1165,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_inspect(args)
         if args.command == "plan":
             return _cmd_plan(args)
+        if args.command == "fit":
+            return _cmd_fit(args)
         if args.command == "prepare":
             return _cmd_prepare(args)
         if args.command == "convert":

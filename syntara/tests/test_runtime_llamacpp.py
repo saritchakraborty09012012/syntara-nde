@@ -226,10 +226,11 @@ class ServerArgvTest(unittest.TestCase):
         argv = self._argv()
         self.assertEqual(argv[argv.index("-np") + 1], "1")
 
-    def test_kv_is_quantized_for_long_contexts_or_tight_hosts(self):
+    def test_kv_is_quantized_only_for_long_contexts(self):
         self.assertIn("--cache-type-k", self._argv(ctx=16384))
         self.assertNotIn("--cache-type-k", self._argv(ctx=4096))
-        self.assertIn("--cache-type-k", self._argv(ctx=4096, repack=False))
+        # Memory pressure alone is not a reason: head width decides legality.
+        self.assertNotIn("--cache-type-k", self._argv(ctx=4096, repack=False))
 
     def test_optional_flags_wait_for_binary_support(self):
         # SYNTARA_LLAMA_BIN may point at an older build: an unknown flag is
