@@ -86,6 +86,11 @@ def safe_relpath(name: str) -> bool:
     """True when ``name`` is a safe relative path (no traversal/absolute)."""
     if not name or os.path.isabs(name):
         return False
+    # On Windows "/x" and "\\x" are drive-relative, not absolute, yet
+    # joining them onto the artifact root escapes it. Reject both
+    # separators on every platform so an artifact is portable.
+    if name.startswith(("/", "\\")):
+        return False
     parts = Path(name).parts
     return ".." not in parts and not (parts and parts[0].endswith(":"))
 

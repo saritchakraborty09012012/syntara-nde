@@ -5023,7 +5023,13 @@ def main():
     try:
         resolved = resolve_model(args.model)
     except (FamilyConfigError, UnknownFamilyError) as error:
-        parser.error(str(error))
+        parser.error(
+            f"{error}\n"
+            "the native engine suite only runs the families listed in "
+            "c/family_registry.py.\n"
+            "for any other model use the universal router instead: "
+            "`syntara chat --model <dir>` (GGUF -> llama.cpp, other HF "
+            "checkpoints -> PyTorch/Transformers when installed)")
     family = resolved.descriptor
     if args.arch != "auto" and args.arch != family.id:
         parser.error(f"--arch {args.arch} conflicts with model family {family.id}")

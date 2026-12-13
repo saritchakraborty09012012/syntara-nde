@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -37,12 +38,95 @@ def _run(argv: list[str], *, timeout: float) -> str | None:
     return out.stdout or ""
 
 
+def _parse_meminfo_gb(text: str) -> tuple[float | None, float | None]:
+    """(total, available) GiB from /proc/meminfo text, either may be None.
+
+    MemAvailable is the kernel's own estimate of memory obtainable without
+    swapping: free pages plus reclaimable page cache. That is the quantity
+    the C engine budgets against (compat.h), unlike the free-page count.
+    """
+    def _gb(pattern: str) -> float | None:
+        match = re.search(pattern, text, re.MULTILINE)
+        # meminfo reports KiB despite the "kB" label.
+        return int(match.group(1)) * 1024 / (1024 ** 3) if match else None
+
+    return (_gb(r"^MemTotal:\s+(\d+)\s*kB"),
+            _gb(r"^MemAvailable:\s+(\d+)\s*kB"))
+
+
+def _parse_vm_stat_available_gb(text: str) -> float | None:
+    """Reclaimable GiB from vm_stat output: free + inactive + purgeable pages.
+
+    The same "reclaimable without swapping" definition the C engine uses on
+    macOS (compat.h); speculative pages are deliberately not counted here.
+    """
+    page_match = re.search(r"page size of (\d+) bytes", text)
+    if not page_match:
+        return None
+    page = int(page_match.group(1))
+    pages = 0
+    seen = False
+    for key in ("Pages free", "Pages inactive", "Pages purgeable"):
+        match = re.search(rf"^{re.escape(key)}:\s+(\d+)\.", text, re.MULTILINE)
+        if match:
+            seen = True
+            pages += int(match.group(1))
+    return pages * page / (1024 ** 3) if seen else None
+
+
 def _ram() -> dict[str, Any]:
     """Total + available RAM in GB, or an honest partial result."""
     result: dict[str, Any] = {"total_gb": None, "available_gb": None,
                               "source": "unavailable"}
     try:
-        if os.name == "nt":
+        if sys.platform.startswith("linux"):
+            # SC_AVPHYS_PAGES counts only FREE pages and excludes the page
+            # cache, so on a 4 GB box with 2.6 GB of reclaimable cache it
+            # reports ~0.4 GB and pushes the gateway into constrained mode
+            # for no reason. MemAvailable is what can actually be allocated.
+            try:
+                with open("/proc/meminfo", encoding="utf-8",
+                          errors="replace") as fh:
+                    text = fh.read()
+            except (OSError, ValueError):
+                text = ""
+            total_gb, avail_gb = _parse_meminfo_gb(text)
+            if total_gb is not None:
+                result["total_gb"] = round(total_gb, 1)
+                result["source"] = "/proc/meminfo"
+            if avail_gb is not None:
+                result["available_gb"] = round(avail_gb, 1)
+                result["source"] = "/proc/meminfo"
+            if result["total_gb"] is None:
+                # Total from sysconf as a fallback only; available stays an
+                # honest None rather than a free-pages under-count.
+                try:
+                    total = os.sysconf("SC_PHYS_PAGES")
+                    page = os.sysconf("SC_PAGE_SIZE")
+                    if total > 0 and page > 0:
+                        result["total_gb"] = round(
+                            total * page / (1024 ** 3), 1)
+                        result["source"] = "sysconf"
+                except (OSError, ValueError, AttributeError):
+                    pass
+        elif sys.platform == "darwin":
+            # Same trap as Linux: free pages alone ignore inactive/purgeable
+            # reclaimable memory. vm_stat gives the honest reclaimable sum;
+            # total RAM still comes from sysconf when available.
+            try:
+                total = os.sysconf("SC_PHYS_PAGES")
+                page = os.sysconf("SC_PAGE_SIZE")
+                if total > 0 and page > 0:
+                    result["total_gb"] = round(total * page / (1024 ** 3), 1)
+                    result["source"] = "sysconf"
+            except (OSError, ValueError, AttributeError):
+                pass
+            out = _run(["vm_stat"], timeout=5.0)
+            avail_gb = _parse_vm_stat_available_gb(out) if out else None
+            if avail_gb is not None:
+                result["available_gb"] = round(avail_gb, 1)
+                result["source"] = "vm_stat"
+        elif os.name == "nt" or sys.platform == "win32":
             import ctypes
 
             class MEMORYSTATUSEX(ctypes.Structure):
@@ -66,6 +150,8 @@ def _ram() -> dict[str, Any]:
                     stat.ullAvailPhys / (1024 ** 3), 1)
                 result["source"] = "GlobalMemoryStatusEx"
         else:
+            # Other POSIX platforms have no MemAvailable/vm_stat equivalent
+            # wired up above, so sysconf remains the honest last resort there.
             total = os.sysconf("SC_PHYS_PAGES")
             page = os.sysconf("SC_PAGE_SIZE")
             avail = os.sysconf("SC_AVPHYS_PAGES")

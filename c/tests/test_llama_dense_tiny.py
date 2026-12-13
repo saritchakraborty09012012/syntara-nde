@@ -201,7 +201,7 @@ class LlamaDenseTinyTest(unittest.TestCase):
                                "corrupting an lm_head byte left the logits "
                                "unchanged: the oracle does not bite")
         finally:
-            shutil.rmtree(corrupt.parent, ignore_errors=True)
+            shutil.rmtree(corrupt, ignore_errors=True)
 
     # ---- SERVE mode -----------------------------------------------------
 

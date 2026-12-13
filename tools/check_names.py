@@ -22,7 +22,7 @@ Excluded from the scan (documented carve-outs, intentionally narrow):
      model-repository IDs). Every entry must carry a justification comment.
 
 Skipped directories (never ship in the product): .git, node_modules, target,
-__pycache__, _reference, .claude.
+__pycache__, _reference, references, .claude.
 
 Exit codes: 0 = clean, 1 = violations found, 2 = usage/IO error.
 """
@@ -45,7 +45,7 @@ _BANNED_SOURCES = [
 ]
 BANNED_PATTERNS = [re.compile(p, re.IGNORECASE) for p in _BANNED_SOURCES]
 
-SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", "_reference", ".claude"}
+SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", "_reference", "references", ".claude"}
 
 # License/attribution carve-out: exact file names (case-insensitive) at any depth.
 LICENSE_FILES = {

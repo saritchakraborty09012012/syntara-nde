@@ -36,7 +36,23 @@ from __future__ import annotations
 
 from typing import Any
 
-import torch
+# Torch is an optional dependency of the compression subsystem: importing
+# syntara.compress (and therefore the CLI/gateway) must not fail on a machine
+# that only wants to run inference. Functions that need tensors call
+# _require_torch() and fail with an actionable message instead.
+try:
+    import torch
+except ImportError:  # pragma: no cover - exercised on torch-less installs
+    torch = None  # type: ignore[assignment]
+
+
+def _require_torch():
+    if torch is None:
+        raise RuntimeError(
+            "LittleBit compression requires PyTorch; install it with "
+            "`pip install torch` (CPU wheels are sufficient)")
+    return torch
+
 
 # Paper's SmoothSign proxy gradient uses tanh(k*x) with k = 100 (Sec. 4.1).
 SMOOTHSIGN_K = 100.0
@@ -112,6 +128,7 @@ def truncated_svd(w: torch.Tensor, rank: int, *,
     """
     if rank < 1:
         raise ValueError(f"rank must be >= 1, got {rank}")
+    _require_torch()
     rank = min(rank, min(w.shape))
     wf = w.float()
     root: torch.Tensor | None = None
@@ -136,6 +153,7 @@ def _rank_one(m: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     Returns (a, b) with a.shape = (M.shape[0],), b.shape = (M.shape[1],),
     split symmetrically through sqrt(sigma_1) like truncated_svd.
     """
+    _require_torch()
     u, s, vh = torch.linalg.svd(m.float(), full_matrices=False)
     root = torch.sqrt(torch.clamp(s[:1], min=0.0))
     # vh[0, :] is row 0 of Vh = column 0 of V (the rank-1 right vector)
@@ -158,6 +176,7 @@ def dual_svid_init(w: torch.Tensor, rank: int, *,
     """
     if w.dim() != 2:
         raise ValueError(f"expected a 2D weight, got shape {tuple(w.shape)}")
+    _require_torch()
     d_out, d_in = int(w.shape[0]), int(w.shape[1])
     rank = min(rank, d_out, d_in)
 
@@ -207,6 +226,7 @@ def effective_weight(u_sign: torch.Tensor, v_sign: torch.Tensor,
 
     Only for verification/tests — inference must use forward_factorized.
     """
+    _require_torch()
     us = u_sign.float() * h.unsqueeze(1)
     vs = v_sign.float() * g.unsqueeze(1)
     return (us * ell.unsqueeze(0)) @ vs.t()
@@ -220,42 +240,52 @@ def forward_factorized(x: torch.Tensor, u_sign: torch.Tensor,
     ``u_sign`` is (d_out, r) as {-1,+1} floats, ``v_sign`` is (d_in, r).
     Operates on the factorized representation; W_hat is never formed.
     """
+    _require_torch()
     y = (x * g) @ v_sign
     y = y * ell
     y = y @ u_sign.t()
     return y * h
 
 
-class SmoothSign(torch.autograd.Function):
-    """Binarization with the SmoothSign proxy gradient (paper Sec. 4.1).
+if torch is not None:
+    class SmoothSign(torch.autograd.Function):
+        """Binarization with the SmoothSign proxy gradient (paper Sec. 4.1).
 
-    Forward: sign(x) (0 -> +1).  Backward: the proxy gradient tanh(k*x)
-    itself (k = 100) — NOT the derivative of tanh.  For |x| beyond a few
-    times 1/k this saturates to +-1 (a smoothed straight-through
-    estimator); inside the narrow band around 0 it ramps linearly with
-    slope k.  This is the quantization-aware-training primitive; it is not
-    used at inference time (inference consumes already-binarized stored
-    signs).
-    """
+        Forward: sign(x) (0 -> +1).  Backward: the proxy gradient tanh(k*x)
+        itself (k = 100) — NOT the derivative of tanh.  For |x| beyond a few
+        times 1/k this saturates to +-1 (a smoothed straight-through
+        estimator); inside the narrow band around 0 it ramps linearly with
+        slope k.  This is the quantization-aware-training primitive; it is not
+        used at inference time (inference consumes already-binarized stored
+        signs).
+        """
 
-    @staticmethod
-    def forward(ctx: Any, x: torch.Tensor,  # noqa: ANN001
-                k: float = SMOOTHSIGN_K) -> torch.Tensor:
-        ctx.save_for_backward(x)
-        ctx.k = k
-        return _sign(x)
+        @staticmethod
+        def forward(ctx: Any, x: torch.Tensor,  # noqa: ANN001
+                    k: float = SMOOTHSIGN_K) -> torch.Tensor:
+            ctx.save_for_backward(x)
+            ctx.k = k
+            return _sign(x)
 
-    @staticmethod
-    def backward(ctx: Any, grad_out: torch.Tensor):  # noqa: ANN001
-        (x,) = ctx.saved_tensors
-        k = ctx.k
-        grad_in = grad_out * torch.tanh(k * x)
-        return grad_in, None
+        @staticmethod
+        def backward(ctx: Any, grad_out: torch.Tensor):  # noqa: ANN001
+            (x,) = ctx.saved_tensors
+            k = ctx.k
+            grad_in = grad_out * torch.tanh(k * x)
+            return grad_in, None
+else:
+    class SmoothSign:
+        """Placeholder used when PyTorch is not installed."""
+
+        @staticmethod
+        def apply(x, k: float = SMOOTHSIGN_K):  # noqa: ANN001, ANN201
+            _require_torch()
 
 
 def smooth_sign(x: torch.Tensor,
                 k: float = SMOOTHSIGN_K) -> torch.Tensor:
     """Functional wrapper around :class:`SmoothSign`."""
+    _require_torch()
     return SmoothSign.apply(x, k)
 
 
@@ -268,6 +298,7 @@ def pack_binary(sign: torch.Tensor) -> torch.Tensor:
     """
     if sign.numel() == 0:
         raise ValueError("cannot pack an empty tensor")
+    _require_torch()
     bits = (sign.reshape(-1) < 0).to(torch.int64)  # -1 -> 1
     n = bits.numel()
     pad = (8 - n % 8) % 8
@@ -281,6 +312,7 @@ def pack_binary(sign: torch.Tensor) -> torch.Tensor:
 def unpack_binary(packed: torch.Tensor,
                   shape: tuple[int, ...]) -> torch.Tensor:
     """Inverse of :func:`pack_binary`; returns {-1,+1} float32."""
+    _require_torch()
     n = 1
     for s in shape:
         n *= s
@@ -307,6 +339,7 @@ def factorize_matrix(w: torch.Tensor, *, bpw: float | None = None,
     """
     if (bpw is None) == (rank is None):
         raise ValueError("provide exactly one of bpw= or rank=")
+    _require_torch()
     d_out, d_in = int(w.shape[0]), int(w.shape[1])
     if rank is None:
         r = rank_for_bpw(d_out, d_in, float(bpw), residual=residual)

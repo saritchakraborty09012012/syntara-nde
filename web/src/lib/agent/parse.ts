@@ -18,6 +18,7 @@ export type ToolParseResult =
   | { status: "absent" }
 
 interface FencedBlock {
+  info: string
   body: string
   open: boolean
 }
@@ -29,13 +30,14 @@ function fencedBlocks(text: string): FencedBlock[] {
   const pattern = /```([a-zA-Z0-9_-]*)\n?/g
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text)) !== null) {
+    const info = match[1] ?? ""
     const bodyStart = pattern.lastIndex
     const close = text.indexOf("```", bodyStart)
     if (close === -1) {
-      blocks.push({ body: text.slice(bodyStart), open: false })
+      blocks.push({ info, body: text.slice(bodyStart), open: false })
       break
     }
-    blocks.push({ body: text.slice(bodyStart, close), open: true })
+    blocks.push({ info, body: text.slice(bodyStart, close), open: true })
     pattern.lastIndex = close + 3
   }
   return blocks
@@ -102,15 +104,21 @@ export function extractJsonToolCall(text: string, toolNames: readonly string[]):
   let sawBrokenBlock = false
 
   for (const block of blocks) {
+    /* Only a ```json (or unlabelled) fence can carry a tool call. A
+       ```python/```bash/... block is part of the answer, not a call: treating
+       it as broken JSON made every code-containing final answer re-prompt
+       twice and then interrupt, so the agent never returned its answer. */
+    const info = block.info.toLowerCase()
+    if (info && info !== "json") continue
     const trimmed = block.body.trim()
-    if (!trimmed) continue
+    if (!trimmed || !trimmed.startsWith("{")) continue
     try {
       candidates.push(JSON.parse(trimmed))
     } catch {
       sawBrokenBlock = true
     }
   }
-  if (!blocks.length) {
+  if (!candidates.length) {
     const raw = firstJsonObject(text)
     if (raw !== null) {
       try {
@@ -132,10 +140,6 @@ export function extractJsonToolCall(text: string, toolNames: readonly string[]):
       status: "malformed",
       reason: "the JSON inside the ``` fence did not parse",
     }
-  }
-  if (blocks.length) {
-    /* A fence was opened but the content carried no tool object at all. */
-    return { status: "malformed", reason: "the fenced block did not contain a {\"tool\": ..., \"args\": ...} object" }
   }
   return { status: "absent" }
 }

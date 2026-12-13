@@ -113,12 +113,20 @@ def load_engine_registry() -> dict[str, Any] | None:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             mapping: dict[str, str] = {}
+            families: dict[str, dict[str, str]] = {}
             for family in getattr(module, "FAMILIES", ()):
                 family_id = getattr(family, "id", None)
+                families[str(family_id)] = {
+                    "engine_artifact": str(
+                        getattr(family, "engine_artifact", "") or ""),
+                    "build_target": str(
+                        getattr(family, "build_target", "") or ""),
+                }
                 for model_type in getattr(family, "model_types", ()):
                     mapping[str(model_type)] = str(family_id)
             if mapping:
-                value = {"model_types": mapping, "path": str(registry_path)}
+                value = {"model_types": mapping, "families": families,
+                         "path": str(registry_path)}
     except Exception:  # noqa: BLE001 - a broken registry must not break routing
         value = None
     _registry_cache["key"] = key
@@ -162,13 +170,31 @@ def _llama_availability() -> tuple[bool, str]:
                    "SYNTARA_LLAMA_BIN to an existing llama-server binary")
 
 
-def _engine_suite_availability() -> tuple[bool, str, Path | None]:
+def _engine_suite_availability(model_type: str = "") -> tuple[bool, str, Path | None]:
     server = discover_openai_server()
     if server is None:
         return False, (f"the engine suite gateway was not found; set "
                        f"{_ENV_SERVER} to its openai_server.py or "
                        f"{_ENV_ENGINE} to the engine launcher (e.g. "
                        '"python <repo>/c/syntara")'), None
+    # Availability must be honest: the gateway exists, but the binary for
+    # THIS family may never have been built. Claiming it is available routes
+    # the model into a guaranteed startup failure instead of the fallback.
+    registry = load_engine_registry()
+    if registry is not None and model_type:
+        family_id = registry["model_types"].get(model_type.lower())
+        family = (registry.get("families") or {}).get(family_id or "") or {}
+        artifact = family.get("engine_artifact") or ""
+        if artifact:
+            name = artifact + (".exe" if os.name == "nt" else "")
+            binary = server.parent / name
+            if not binary.is_file():
+                target = family.get("build_target") or artifact
+                return False, (
+                    f"the native engine for this model family is not built "
+                    f"({name} is missing next to openai_server.py); build it "
+                    f"with `cd c && make {target}`, install a release build, "
+                    "or use the PyTorch/Transformers fallback"), None
     return True, "", server
 
 
@@ -244,7 +270,7 @@ def rank(report: dict[str, Any]) -> dict[str, Any]:
         else:
             model_type = str(report.get("model_type") or "").lower()
             registry = load_engine_registry()
-            engine_ok, engine_reason, _ = _engine_suite_availability()
+            engine_ok, engine_reason, _ = _engine_suite_availability(model_type)
             family_id = None
             family_owned = False
             if registry is not None:

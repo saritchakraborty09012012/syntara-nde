@@ -123,6 +123,26 @@ class HfCheckpointTest(unittest.TestCase):
         report = inspect_path(model)
         self.assertIn("image-input", report["modalities"])
 
+    def test_text_config_supplies_model_type_and_geometry(self):
+        # A multimodal wrapper keeps the language tower under text_config.
+        # The engine registry resolves through it (family_registry
+        # resolve_model), so inspection must read the same place or the
+        # routing layer sees a geometry-less, unowned model.
+        model = moe_checkpoint(self.dir / "wrapper")
+        config_path = model / "config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        text = {key: config.pop(key)
+                for key in ("model_type", "hidden_size", "num_hidden_layers")
+                if key in config}
+        config["model_type"] = "vlm_wrapper"
+        config["text_config"] = text
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        report = inspect_path(model)
+        self.assertEqual(report["model_type"], "vlm_wrapper")
+        self.assertEqual(report["config"]["hidden_size"], text["hidden_size"])
+        self.assertEqual(report["config"]["num_hidden_layers"],
+                         text["num_hidden_layers"])
+
     def test_config_json_path_is_routed_to_hf(self):
         model = moe_checkpoint(self.dir / "m3")
         report = inspect_path(model / "config.json")

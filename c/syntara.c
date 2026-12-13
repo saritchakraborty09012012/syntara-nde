@@ -10296,7 +10296,15 @@ static double kv_pool_bytes(Model *m, int max_ctx){
 /* byte disponibili per gli expert (pin + LRU) nel budget — specchio del conto di cap_for_ram */
 static double expert_avail(Model *m, double ram_gb, int ebits, int max_ctx){
     Cfg *c=&m->c; int64_t eb=expert_bytes_probe(m,ebits);
-    if(ram_gb<=0){ ram_gb=g_mem_avail_boot*0.88; if(ram_gb<4) ram_gb=8; }
+    if(ram_gb<=0){
+        /* Only a FAILED probe may be guessed for. A small measured number is
+         * the truth on a small machine: raising 2.9 GB to 8 GB made a 4 GB
+         * host budget an expert cache it cannot hold (SIGKILL before the RSS
+         * guard, which uses the same inflated budget, could fire). */
+        if(g_mem_avail_boot>0) ram_gb=g_mem_avail_boot*0.88;
+        else { fprintf(stderr,"[RAM] MemAvailable is unreadable; assuming 2 GB (set RAM_GB explicitly)\n"); ram_gb=2; }
+        if(ram_gb<0.75) ram_gb=0.75;
+    }
     double ws_b = (g_expert_budget>0 && g_expert_budget<64) ? (double)(g_expert_budget+4)*(double)eb : 64.0*(double)eb;
     double slack = 1.2e9 + 2.5e9 + ws_b
         + kv_pool_bytes(m,max_ctx)
@@ -10363,7 +10371,11 @@ static void cap_for_ram(Model *m, double ram_gb, int ebits, int max_ctx){
     int auto_b = ram_gb<=0;
     if(auto_b){ ram_gb = g_mem_avail_boot*0.88;   /* misurata PRIMA del load: il residente gia'
                                                    * allocato viene sottratto sotto, non due volte */
-        if(ram_gb<4){ fprintf(stderr,"[RAM] MemAvailable is unreadable or too low; assuming 8 GB\n"); ram_gb=8; } }
+        /* Same rule as expert_avail(): never inflate a small measured value.
+         * This budget also arms the RSS guard (#403), so a phantom 8 GB on a
+         * 4 GB host disables the guard exactly where it is needed. */
+        if(g_mem_avail_boot<=0){ fprintf(stderr,"[RAM] MemAvailable is unreadable; assuming 2 GB (set RAM_GB explicitly)\n"); ram_gb=2; }
+        if(ram_gb<0.75) ram_gb=0.75; }
     else{
         /* #759: an explicit budget larger than what is really available (the
          * #653-corrected snapshot on unified memory) would only ever be caught

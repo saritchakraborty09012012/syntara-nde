@@ -7,6 +7,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Agent runs finish instead of looping on code answers.** The tool-call
+  parser treated any fenced code block (```python, ```bash, …) as a broken
+  tool call, so an answer containing code was re-prompted twice and then
+  interrupted. Only `json`/unlabelled fences that look like a tool object are
+  parsed now; prose code is just prose.
+- **Agent mode works on engines that reject native tools.** A 400 "tool use
+  is not wired up" now downgrades the run to the documented JSON tool
+  protocol instead of failing on the first step. Tool calls that omit a
+  required argument are refused rather than run with defaults, oversized
+  file/page results are capped so they cannot overflow the context, and a
+  permission or question prompt can no longer hang the run forever.
+- **Large downloads no longer stall or corrupt on slow links.** The QDM
+  engine used a 60 s *total* request deadline (a healthy multi-GB segment was
+  aborted and its progress discarded), never validated `206`/`Content-Range`
+  on resume, and treated a premature EOF as success. It now uses a per-read
+  idle timeout, verifies the byte range and final size before promoting a
+  file, and validates download ids before touching the filesystem.
+- **A 4 GB machine is no longer budgeted as 8 GB.** The engine and the expert
+  auto-pin raised any measured RAM below 4 GB to 8 GB, which sized the expert
+  cache for memory the host does not have and disabled the RSS guard that
+  exists to prevent an OOM kill. Only a failed probe is guessed for now, and
+  the planner's "fits" verdict charges the engine's real reserve and KV
+  headroom instead of calling a marginal load "yes".
+- **Available RAM on Linux/macOS counts reclaimable cache.** The gateway and
+  planner read free pages only, so a 4 GB box with a warm page cache looked
+  nearly out of memory; they now use MemAvailable-equivalent numbers, the
+  same quantity the C engine budgets against.
+- **Multimodal checkpoints report their text-tower geometry.** `syntara
+  inspect` read only the root config, so a wrapper whose language model lives
+  under `text_config` showed no hidden size or layer count.
+- **`syntara.compress` imports without PyTorch.** Torch is an optional
+  dependency of the compression subsystem; importing the package no longer
+  fails on machines that only run inference.
+- **Artifact paths are validated on Windows.** `safe_relpath` accepted
+  `/abs/path` (drive-relative on Windows), so a crafted manifest could escape
+  the artifact directory.
+- **The C test suite no longer wipes the system temp directory.** The
+  Llama-dense oracle test removed `corrupt.parent` - `%TEMP%` itself - which
+  deleted other modules' fixtures mid-run and caused 63 spurious errors.
 - **The site header no longer clips the Download button.** All nine nav
   links plus the four action buttons overran the fixed 1180 px container,
   pushing Download half off the right edge. The header now carries six

@@ -140,7 +140,7 @@ export const AGENT_TOOL_SPECS: ToolDefinition[] = [
       function: {
         name: "git",
         description:
-          "Run a read-only git command (status, diff, log, show, blame, ls-files, rev-parse, branch, remote, shortlog) in the project folder. Mutating subcommands are refused.",
+          "Run a read-only git command (status, diff, log, show, blame, ls-files, rev-parse, branch, remote -v, shortlog, describe) in the project folder. Mutating subcommands are refused.",
         parameters: {
           type: "object",
           properties: {

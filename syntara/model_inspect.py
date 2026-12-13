@@ -362,12 +362,26 @@ def _base_report(directory: Path, kind: str, fmt: str) -> dict[str, Any]:
     }
 
 
+def _hf_section(config: dict[str, Any]) -> dict[str, Any]:
+    """The config section that describes the text model.
+
+    Multimodal checkpoints wrap the language model in ``text_config``
+    (the engine registry resolves through it: family_registry.resolve_model).
+    Inspection must look in the same place, or a VLM whose root model_type is
+    a wrapper is reported as unowned geometry-less even when its text tower
+    is natively supported.
+    """
+    section = config.get("text_config")
+    return section if isinstance(section, dict) else config
+
+
 def _inspect_hf(directory: Path) -> dict[str, Any]:
     config = _read_json(directory / "config.json")
     if not isinstance(config, dict):
         return _base_report(directory, KIND_UNKNOWN, "unknown")
     base = _base_report(directory, KIND_HF, "safetensors")
-    model_type = config.get("model_type")
+    section = _hf_section(config)
+    model_type = config.get("model_type") or section.get("model_type")
     archs = [str(a) for a in (config.get("architectures") or [])
              if isinstance(a, str)]
     base["model_type"] = str(model_type) if model_type else None
@@ -413,12 +427,13 @@ def _inspect_hf(directory: Path) -> dict[str, Any]:
             quant.get("quant_method") or "configured")
     elif str(config.get("torch_dtype") or ""):
         base["quantization"] = str(config["torch_dtype"])
+    geometry = {**config, **section}
     interesting = {
-        key: config[key] for key in (
+        key: geometry[key] for key in (
             "num_hidden_layers", "hidden_size", "vocab_size",
             "num_experts", "n_routed_experts", "num_experts_per_tok",
             "max_position_embeddings", "torch_dtype",
-        ) if key in config
+        ) if key in geometry
     }
     base["config"] = {**interesting, "architectures": archs}
     base["expert_inventory"] = expert_inventory(weights["weight_map"])

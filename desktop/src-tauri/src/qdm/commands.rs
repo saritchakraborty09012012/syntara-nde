@@ -13,6 +13,21 @@ use crate::AppState;
 
 // ── Config helpers ─────────────────────────────────────────────────────
 
+/// Byte-range segments per download. The engine divides the file by this count,
+/// so 0 is a division by zero and absurd values open hundreds of connections.
+const MAX_SEGMENTS_MIN: u32 = 1;
+const MAX_SEGMENTS_MAX: u32 = 64;
+/// Simultaneous transfers.
+const MAX_CONCURRENT_MIN: u32 = 1;
+const MAX_CONCURRENT_MAX: u32 = 16;
+
+/// Clamp a number that came from the UI or a hand-edited config file into
+/// `min..=max`. The previous `as u64 as u32` casts silently truncated these
+/// values (0 included), which could hand the engine an unusable setting.
+fn clamp_count(value: u64, min: u32, max: u32) -> u32 {
+    value.clamp(min as u64, max as u64) as u32
+}
+
 fn config_path(app: &AppHandle) -> PathBuf {
     app.path()
         .app_config_dir()
@@ -55,14 +70,20 @@ pub fn load_config(app: &AppHandle) -> AppConfig {
                     .as_str()
                     .unwrap_or(&defaults.download_dir)
                     .to_string(),
-                max_concurrent_downloads: stored["maxConcurrentDownloads"]
-                    .as_u64()
-                    .unwrap_or(defaults.max_concurrent_downloads as u64)
-                    as u32,
-                max_segments_per_download: stored["maxSegmentsPerDownload"]
-                    .as_u64()
-                    .unwrap_or(defaults.max_segments_per_download as u64)
-                    as u32,
+                max_concurrent_downloads: clamp_count(
+                    stored["maxConcurrentDownloads"]
+                        .as_u64()
+                        .unwrap_or(defaults.max_concurrent_downloads as u64),
+                    MAX_CONCURRENT_MIN,
+                    MAX_CONCURRENT_MAX,
+                ),
+                max_segments_per_download: clamp_count(
+                    stored["maxSegmentsPerDownload"]
+                        .as_u64()
+                        .unwrap_or(defaults.max_segments_per_download as u64),
+                    MAX_SEGMENTS_MIN,
+                    MAX_SEGMENTS_MAX,
+                ),
                 speed_limit: stored["speedLimit"]
                     .as_u64()
                     .unwrap_or(defaults.speed_limit),
@@ -308,14 +329,20 @@ pub async fn config_set(
             .as_str()
             .unwrap_or(&current.download_dir)
             .to_string(),
-        max_concurrent_downloads: config["maxConcurrentDownloads"]
-            .as_u64()
-            .unwrap_or(current.max_concurrent_downloads as u64)
-            as u32,
-        max_segments_per_download: config["maxSegmentsPerDownload"]
-            .as_u64()
-            .unwrap_or(current.max_segments_per_download as u64)
-            as u32,
+        max_concurrent_downloads: clamp_count(
+            config["maxConcurrentDownloads"]
+                .as_u64()
+                .unwrap_or(current.max_concurrent_downloads as u64),
+            MAX_CONCURRENT_MIN,
+            MAX_CONCURRENT_MAX,
+        ),
+        max_segments_per_download: clamp_count(
+            config["maxSegmentsPerDownload"]
+                .as_u64()
+                .unwrap_or(current.max_segments_per_download as u64),
+            MAX_SEGMENTS_MIN,
+            MAX_SEGMENTS_MAX,
+        ),
         speed_limit: config["speedLimit"].as_u64().unwrap_or(current.speed_limit),
         show_notifications: config["showNotifications"]
             .as_bool()
@@ -341,6 +368,10 @@ pub async fn config_set(
     };
     drop(current);
     state.engine.update_config(new_config.clone()).await;
+    // Wake the queue processor: a raised `maxConcurrentDownloads` may admit
+    // queued downloads immediately (update_config also notifies; this keeps
+    // the command layer's contract explicit).
+    state.engine.queue_notify.notify_one();
     save_config(&app_handle, &new_config);
     Ok(new_config)
 }

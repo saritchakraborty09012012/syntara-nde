@@ -253,6 +253,21 @@ const helpItems: Array<{ q: string; a: string }> = [
   },
 ]
 
+/* A gated agent step must never wait forever: if the permission dock is
+   hidden or the user walks away, resolve to the safe default after a
+   bounded wait instead of leaving the run (and agentBusy) stuck. */
+const AGENT_ASK_TIMEOUT_MS = 120_000
+
+function withAskDeadline<T>(asked: Promise<T>, fallback: () => T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = window.setTimeout(() => resolve(fallback()), AGENT_ASK_TIMEOUT_MS)
+    asked.then(
+      (value) => { window.clearTimeout(timer); resolve(value) },
+      () => { window.clearTimeout(timer); resolve(fallback()) },
+    )
+  })
+}
+
 function usePersistentState() {
   const [state, setState] = useState<SyntaraState>(() => loadState())
   const saveTimer = useRef<number | undefined>(undefined)
@@ -356,7 +371,10 @@ export default function App() {
   /* Redesign: the chat Setup panel (temperature / max-tokens / system
      prompt) was removed — kaam nahi. These defaults stay wired to sendAs
      and the composer hint. */
-  const [maxTokens] = useState(4096)
+  /* 8192, not 4096: the agent writes files and emits tool-call JSON through
+     this budget, and a 4096 cap truncates large arguments mid-string, which
+     the parser then rejects as malformed until the repair limit is hit. */
+  const [maxTokens] = useState(8192)
   const [temperature] = useState(0.7)
   const [query, setQuery] = useState("")
   const [modelSearch, setModelSearch] = useState("")
@@ -2183,9 +2201,13 @@ export default function App() {
             setAgentPlan({ text: items.map((item, index) => `${index + 1}. ${item}`).join("\n") })
           },
           askUser: (question, options) =>
-            new Promise<string>((resolve) => {
+            withAskDeadline(new Promise<string>((resolve) => {
               questionResolver.current = resolve
               setAgentQuestion({ text: question, options: options ?? [] })
+            }), () => {
+              questionResolver.current = null
+              setAgentQuestion(null)
+              return "(no answer: the question timed out)"
             }),
           onEvent: (event) => pushTurnEvent(patched.id, turn.id, event),
           previewOpen: async (url) => {
@@ -2222,9 +2244,13 @@ export default function App() {
           if (state.settings.agentApprovalMode === "auto") return Promise.resolve<PermissionDecision>("once")
           permissionAskCount.current += 1
           if (permissionAskCount.current >= 3 && !state.settings.approvalNudgeSeen) setApprovalNudgeOpen(true)
-          return new Promise<PermissionDecision>((resolve) => {
+          return withAskDeadline(new Promise<PermissionDecision>((resolve) => {
             permissionResolver.current = resolve
             setPermissionAsk({ tool, args })
+          }), () => {
+            permissionResolver.current = null
+            setPermissionAsk(null)
+            return "deny"
           })
         },
         projectId: activeProject?.id ?? null,

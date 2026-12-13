@@ -173,10 +173,11 @@ def sprite_lines():
     return out
 
 # Display names for the banner, keyed on the RAW model_type -- deliberately not
-# on model_arch(), which returns "glm" for everything it does not recognise.
-# That fallback is right for picking an engine (syntara.c is the general path)
-# and wrong for telling someone what they loaded: it is why the banner said
-# GLM-5.2 over an Inkling, a Kimi K3 and a DeepSeek V4 alike.
+# on model_arch(), which maps a model_type to its family id (and raises for an
+# unknown one). The raw type is what the checkpoint actually declares, so the
+# banner names the model, not the engine family serving it: keying it on the
+# resolved family is why the banner once said GLM-5.2 over an Inkling, a Kimi
+# K3 and a DeepSeek V4 alike.
 #
 # Parameter counts are the roster's, i.e. the README's, so the two cannot drift
 # apart quietly. A model_type absent from this table is NOT forced into a name
@@ -2797,7 +2798,7 @@ def main():
                         help="comma-separated expert workers, host:port,...")
     common.add_argument("--cluster-coordinator", default=os.environ.get("CLUSTER_COORDINATOR"),
                         help="control-plane URL used to discover expert workers")
-    ap=argparse.ArgumentParser(prog="syntara", parents=[common], description="syntara — run GLM-5.2 locally")
+    ap=argparse.ArgumentParser(prog="syntara", parents=[common], description="syntara — run local models")
     ap.add_argument("--version", action="version", version=f"syntara {_version}")
     sub=ap.add_subparsers(dest="cmd")
     sub.add_parser("build", parents=[common]); sub.add_parser("info", parents=[common])

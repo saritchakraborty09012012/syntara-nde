@@ -19,6 +19,13 @@ from .routing import rank
 
 _OVERHEAD_GB = 0.75          # interpreter + runtime bookkeeping floor
 _TRANSFORMERS_OVERHEAD = 1.15  # in-process fallback needs extra headroom
+# The C engine (syntara-engine-suite) reserves ~3.7 GB before it can cache a
+# single expert -- 1.2 GB runtime plus a 2.5 GB page cache (the same figures
+# resource_plan.py charges as runtime_bytes), plus workspace/KV -- so the
+# weights alone are not the fit question on a small host. ~3.9 GB rounds that
+# reservation up; it is NOT charged to transformers, which loads in-process
+# and already pays _TRANSFORMERS_OVERHEAD instead.
+_ENGINE_RESERVE_GB = 3.9
 
 
 def _f(value: Any) -> float | None:
@@ -26,6 +33,39 @@ def _f(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _kv_gb(report: dict[str, Any], estimates: dict[str, Any]) -> float:
+    """KV-cache RAM in GB when an inspect estimate actually provides one.
+
+    No producer emits a KV estimate today, so an absent term is 0.0 here and
+    the 70% "yes" threshold in _plan_for supplies the headroom for the KV
+    that must exist but was not measured -- rather than inventing a formula
+    from a partial config and presenting it as a measurement.
+    """
+    for source in (estimates, report):
+        if not isinstance(source, dict):
+            continue
+        for key in ("kv_gb", "kv_cache_gb", "kv_ram_gb"):
+            value = _f(source.get(key))
+            if value is not None and value >= 0:
+                return value
+        for key in ("kv_bytes", "kv_cache_bytes"):
+            value = _f(source.get(key))
+            if value is not None and value >= 0:
+                return value / (1024 ** 3)
+    return 0.0
+
+
+def _extra_overhead_gb(candidate_id: str, kv_gb: float) -> float:
+    """Per-candidate RAM on top of the weights estimate: bookkeeping floor,
+    the engine reserve for the C engine suite only, plus any known KV."""
+    extra = _OVERHEAD_GB
+    if candidate_id == "transformers":
+        extra *= _TRANSFORMERS_OVERHEAD
+    elif candidate_id == "syntara-engine-suite":
+        extra += _ENGINE_RESERVE_GB
+    return extra + kv_gb
 
 
 def _risks(est_ram_gb: float | None, free_ram_gb: float | None,
@@ -38,6 +78,12 @@ def _risks(est_ram_gb: float | None, free_ram_gb: float | None,
             "message": f"no runtime can run this model yet: "
                        f"{decision.get('error') or 'unknown reason'}",
         })
+    # Judge the margin against the selected runtime's real need (engine
+    # reserve + known KV included), not the bare weights, so a risk list
+    # cannot call a load "low risk" that the plan below calls "no".
+    effective_overhead = _extra_overhead_gb(
+        str(decision.get("selected") or ""),
+        _kv_gb(report, report.get("estimates") or {}))
     if est_ram_gb is not None and free_ram_gb is not None:
         if est_ram_gb > free_ram_gb:
             risks.append({
@@ -47,7 +93,7 @@ def _risks(est_ram_gb: float | None, free_ram_gb: float | None,
                             f"but only {free_ram_gb:.1f} GB RAM is free; a "
                             "smaller quantization is required"),
             })
-        elif est_ram_gb + _OVERHEAD_GB > free_ram_gb:
+        elif est_ram_gb + effective_overhead > free_ram_gb:
             risks.append({
                 "id": "memory",
                 "level": "medium",
@@ -85,14 +131,23 @@ def _plan_for(candidate: dict[str, Any], report: dict[str, Any],
     vram_gb = max((g for g in (_f(g.get("vram_gb")) for g in gpus)
                    if g is not None), default=None)
     candidate_id = candidate["id"]
-    overhead = _OVERHEAD_GB
-    if candidate_id == "transformers":
-        overhead *= _TRANSFORMERS_OVERHEAD
-    need_gb = (est_ram_gb + overhead) if est_ram_gb is not None else None
+    kv_gb = _kv_gb(report, report.get("estimates") or {})
+    need_gb = (est_ram_gb + _extra_overhead_gb(candidate_id, kv_gb)
+               if est_ram_gb is not None else None)
 
+    # Three-way verdict: "yes" is reserved for a comfortable fit. Merely
+    # squeezing under free RAM is "unknown", because KV/workspace estimates
+    # and other applications can still push the load over the edge -- on a
+    # 4 GB host that margin is the whole ballgame, and a confident "yes"
+    # there sent models to a load failure (see _ENGINE_RESERVE_GB).
     fits: str = "unknown"
     if need_gb is not None and free_ram_gb is not None:
-        fits = "yes" if need_gb <= free_ram_gb else "no"
+        if need_gb <= 0.7 * free_ram_gb:
+            fits = "yes"
+        elif need_gb <= free_ram_gb:
+            fits = "unknown"
+        else:
+            fits = "no"
 
     if candidate_id == "llama.cpp":
         residency = "llama.cpp managed (GPU if its build has one, else CPU)"
@@ -126,6 +181,11 @@ def _plan_for(candidate: dict[str, Any], report: dict[str, Any],
         reasons.append("does not fit free RAM as estimated")
     elif fits == "yes":
         reasons.append("fits free RAM as estimated")
+    elif need_gb is not None and free_ram_gb is not None:
+        reasons.append(
+            "fit uncertain: estimated need is within free RAM but above "
+            "the 70% comfort threshold; KV/workspace and other "
+            "applications may push it over")
     else:
         reasons.append("fit unknown: RAM could not be measured")
 
@@ -185,6 +245,10 @@ def plan(report: dict[str, Any],
     assumptions = [
         "RAM floor = weights x 1.25 (gguf_inspect convention); KV cache "
         "and backend overhead are extra unless noted",
+        f"engine-suite plans add a ~{_ENGINE_RESERVE_GB} GB reserve (the C "
+        "engine's runtime + page cache, held before expert caching) and a "
+        "KV term when one is estimated; 'yes' requires estimated need "
+        "<= 70% of free RAM, a merely-fitting plan is 'unknown'",
         "GPU fit uses detected VRAM only; integrated GPUs share system RAM",
         "plans are advisory: the runtime itself still validates the model "
         "at load time",

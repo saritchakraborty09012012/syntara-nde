@@ -37,8 +37,21 @@ describe("extractJsonToolCall", () => {
     })
   })
 
-  it("treats a fence without a tool object as malformed", () => {
-    expect(extractJsonToolCall('```json\n{"answer": 42}\n```', TOOLS).status).toBe("malformed")
+  it("treats a json fence without a tool object as prose, not a broken call", () => {
+    expect(extractJsonToolCall('```json\n{"answer": 42}\n```', TOOLS).status).toBe("absent")
+  })
+
+  it("does not mistake code fences in the final answer for tool calls", () => {
+    /* The regression that made the agent repair-loop and then interrupt on
+       any answer containing code: a ```python block is not JSON. */
+    const answer = 'Here is the fix:\n```python\nprint("hi")\n```\nDone.'
+    expect(extractJsonToolCall(answer, TOOLS)).toEqual({ status: "absent" })
+    expect(extractJsonToolCall("```bash\nls -la\n```", TOOLS)).toEqual({ status: "absent" })
+  })
+
+  it("still finds a bare tool object next to a prose code fence", () => {
+    const text = 'Run this:\n```bash\nls\n```\n{"tool": "proc_run", "args": {"argv": ["ls"]}}'
+    expect(extractJsonToolCall(text, TOOLS)).toMatchObject({ status: "parsed", name: "proc_run" })
   })
 
   it("ignores braces inside string literals when scanning bare objects", () => {

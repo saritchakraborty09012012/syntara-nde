@@ -12,6 +12,7 @@
    caller owns mechanisms (transport, tool execution, the permission UI). */
 
 import {
+  ApiError,
   chatOnce,
   type ChatOnceResult,
   type OpenAIToolSpec,
@@ -151,25 +152,59 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/* The engine families that cannot render OpenAI `tools` answer 400 with
+   "Tool use is not wired up ...". That is a capability limit, not a dead end:
+   the JSON-fence protocol in the system prompt is the fallback contract. */
+function isToolsUnsupported(error: unknown): boolean {
+  return error instanceof ApiError
+    && error.status === 400
+    && /tool use is not wired up/i.test(error.message)
+}
+
 export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
   const maxSteps = options.maxSteps ?? 8
   const repairLimit = options.repairLimit ?? REPAIR_LIMIT
   const toolNames = options.tools.map((tool) => tool.spec.function.name)
   const specs = options.tools.map((tool) => tool.spec)
 
+  /* A tool call that omits a required argument must be refused, not run with
+     defaults: `{}` is only legitimate for tools that declare no required
+     parameters (a truncated native call often arrives as `{}`). */
+  const missingRequired = (name: string, args: Record<string, unknown>): string[] => {
+    const tool = options.tools.find((entry) => entry.spec.function.name === name)
+    const schema = tool?.spec.function.parameters as { required?: unknown } | undefined
+    const required = Array.isArray(schema?.required) ? schema.required : []
+    return required.filter((key): key is string => typeof key === "string" && !(key in args))
+  }
+
   const transport: AgentTransport =
     options.transport ??
-    ((request) =>
-      chatOnce({
-        baseUrl: options.baseUrl,
-        apiKey: options.apiKey,
-        model: options.model,
-        messages: request.messages,
-        tools: request.tools,
-        temperature: options.temperature ?? 0.2,
-        maxTokens: options.maxTokens,
-        signal: options.signal,
-      }))
+    (() => {
+      /* Remember the downgrade for the rest of the run: without it every
+         single step would pay the rejected round-trip. */
+      let toolsUnsupported = false
+      return async (request) => {
+        const payload = {
+          baseUrl: options.baseUrl,
+          apiKey: options.apiKey,
+          model: options.model,
+          messages: request.messages,
+          temperature: options.temperature ?? 0.2,
+          maxTokens: options.maxTokens,
+          signal: options.signal,
+        }
+        if (toolsUnsupported || request.tools.length === 0) {
+          return chatOnce({ ...payload, tools: [] })
+        }
+        try {
+          return await chatOnce({ ...payload, tools: request.tools })
+        } catch (error) {
+          if (!isToolsUnsupported(error)) throw error
+          toolsUnsupported = true
+          return chatOnce({ ...payload, tools: [] })
+        }
+      }
+    })()
 
   const history = options.history && options.history.length > 0 ? options.history : []
   let messages: WireMessage[] = [
@@ -300,6 +335,12 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
           steps += 1
           continue
         }
+        const missing = missingRequired(call.function.name, parsed.args)
+        if (missing.length) {
+          messages.push(refusedCall(call.id, call.function.name, `missing required argument(s): ${missing.join(", ")}`))
+          steps += 1
+          continue
+        }
         messages.push(await executeCall(call.id, call.function.name, parsed.args))
         steps += 1
       }
@@ -344,7 +385,10 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
 
     const callId = `json_${steps + 1}`
     messages.push({ role: "assistant", content })
-    if (options.executor.bound(outcome.name)) {
+    const missing = missingRequired(outcome.name, outcome.args)
+    if (missing.length) {
+      messages.push(refusedCall(callId, outcome.name, `missing required argument(s): ${missing.join(", ")}`))
+    } else if (options.executor.bound(outcome.name)) {
       messages.push(await executeCall(callId, outcome.name, outcome.args))
     } else {
       messages.push(refusedCall(callId, outcome.name, `no local handler registered for tool '${outcome.name}'`))

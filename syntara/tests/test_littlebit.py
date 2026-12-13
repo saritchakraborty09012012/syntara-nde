@@ -375,6 +375,7 @@ class DiffusionRejectionTest(unittest.TestCase):
 
 
 class RoutingAndInspectTest(unittest.TestCase):
+    @unittest.skipUnless(HAS_TORCH, "torch not installed")
     def test_rank_prefers_littlebit_for_artifacts(self):
         from syntara import routing
         report = {

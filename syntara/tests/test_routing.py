@@ -80,15 +80,48 @@ class RankTest(unittest.TestCase):
     def test_owned_checkpoint_prefers_engine_suite(self):
         model = moe_checkpoint(self.dir / "olmoe")
         decision = rank(inspect_path(model))
-        first = decision["candidates"][0]
-        self.assertEqual(first["id"], RT_ENGINE_SUITE)
-        self.assertIn("engine family: olmoe", first["detail"])
-        # the engine gateway script ships in this repo, so it is available
-        self.assertTrue(first["available"])
-        self.assertEqual(decision["selected"], RT_ENGINE_SUITE)
+        engine = next(c for c in decision["candidates"]
+                      if c["id"] == RT_ENGINE_SUITE)
+        self.assertIn("engine family: olmoe", engine["detail"])
+        # Availability is honest: the gateway ships in this repo, but the
+        # per-family binary only exists after a build.
+        server = discover_openai_server()
+        binary = (server.parent / ("olmoe.exe" if os.name == "nt"
+                                   else "olmoe")) if server else None
+        if binary is not None and binary.is_file():
+            self.assertTrue(engine["available"])
+            self.assertEqual(decision["candidates"][0]["id"], RT_ENGINE_SUITE)
+            self.assertEqual(decision["selected"], RT_ENGINE_SUITE)
+        else:
+            self.assertFalse(engine["available"])
+            self.assertIn("not built", engine["reason"])
         # fallback sits below the primary, not gone
         ids = [c["id"] for c in decision["candidates"]]
         self.assertIn(RT_TRANSFORMERS, ids)
+
+    def test_missing_family_binary_demotes_the_engine_suite(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            script = Path(tmp_str) / "openai_server.py"
+            script.write_text("# fake gateway\n", encoding="utf-8")
+            registry = {
+                "model_types": {"llama": "llama"},
+                "families": {"llama": {"engine_artifact": "never_built_engine",
+                                       "build_target": "llama_dense"}},
+                "path": "fake",
+            }
+            with mock.patch.dict(
+                    os.environ, {"SYNTARA_OPENAI_SERVER": str(script)}), \
+                    mock.patch("syntara.routing.load_engine_registry",
+                               return_value=registry):
+                report = {"kind": "hf-checkpoint", "path": "x",
+                          "model_type": "llama"}
+                decision = rank(report)
+        engine = next(c for c in decision["candidates"]
+                      if c["id"] == RT_ENGINE_SUITE)
+        self.assertFalse(engine["available"])
+        self.assertIn("not built", engine["reason"])
+        self.assertIn("make llama_dense", engine["reason"])
+        self.assertIsNone(decision["selected"])
 
     def test_unowned_checkpoint_reasons_honestly(self):
         model = moe_checkpoint(self.dir / "mix", model_type="mixtral",

@@ -29,10 +29,14 @@ const textReply = (content: string): ChatOnceResult => ({
   usage: usage(7, 3),
 })
 
-const def = (name: string): ToolDefinition => ({
+const def = (name: string, required: string[] = []): ToolDefinition => ({
   spec: {
     type: "function",
-    function: { name, description: `${name} tool`, parameters: { type: "object", properties: {} } },
+    function: {
+      name,
+      description: `${name} tool`,
+      parameters: { type: "object", properties: {}, ...(required.length ? { required } : {}) },
+    },
   },
 })
 
@@ -125,8 +129,29 @@ describe("runAgentLoop", () => {
     expect(run_.result.usage?.total_tokens).toBe(25)
   })
 
-  it("accepts the JSON fallback format from a text-only model", async () => {
+  it("refuses a native tool call that omits a required argument", async () => {
     const run_ = await run({
+      tools: [def("fs_write", ["path", "content"])],
+      script: [toolCallReply("fs_write", {}), textReply("done")],
+    })
+    expect(run_.result.status).toBe("done")
+    expect(run_.executed).toEqual([])
+    const toolMessage = (run_.requests[1].messages as Array<{ role: string; content: string }>)
+      .find((message) => message.role === "tool")
+    expect(toolMessage?.content).toContain("missing required argument")
+    expect(toolMessage?.content).toContain("path")
+  })
+
+  it("refuses a JSON tool call that omits a required argument", async () => {
+    const run_ = await run({
+      tools: [def("fs_write", ["path", "content"])],
+      script: [textReply('```json\n{"tool": "fs_write", "args": {}}\n```'), textReply("done")],
+    })
+    expect(run_.result.status).toBe("done")
+    expect(run_.executed).toEqual([])
+  })
+
+  it("accepts the JSON fallback format from a text-only model", async () => {    const run_ = await run({
       script: [
         textReply('I will look. ```json\n{"tool": "fs_read", "args": {"path": "a.ts"}}\n```'),
         textReply("Read a.ts."),

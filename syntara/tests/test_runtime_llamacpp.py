@@ -19,12 +19,14 @@ from pathlib import Path
 from syntara.runtime import RuntimeNotAvailable
 from syntara.runtime.llama_cpp import (
     PINNED_RELEASE,
+    _iter_sse_frames,
     _translate,
     discover_binary,
     looks_like_oom,
     oom_context_ladder,
 )
 from syntara.runtime.llama_cpp import LlamaCppRuntime
+from syntara.runtime.base import RuntimeError as RuntimeFailure
 from syntara.tests.gguf_fixtures import build_tiny_llama_gguf
 
 BINARY = discover_binary()
@@ -174,6 +176,35 @@ class RealBackendTest(unittest.TestCase):
         rt.unload()
         self.assertFalse(rt.loaded)
         self.assertIsNone(rt._proc)
+
+
+class _ChunkedResponse:
+    """Minimal read() source for the SSE frame splitter."""
+
+    def __init__(self, chunks):
+        self._chunks = list(chunks)
+
+    def read(self, _size):
+        return self._chunks.pop(0) if self._chunks else b""
+
+
+class SseFramesTest(unittest.TestCase):
+    def test_frames_are_split_on_the_blank_line(self):
+        frames = list(_iter_sse_frames(_ChunkedResponse(
+            [b"data: a\n\ndata: b", b"\n\n"])))
+        self.assertEqual(frames, [b"data: a\n\n", b"data: b\n\n"])
+
+    def test_trailing_partial_frame_is_still_yielded(self):
+        frames = list(_iter_sse_frames(_ChunkedResponse([b"data: tail"])))
+        self.assertEqual(frames, [b"data: tail\n"])
+
+    def test_a_stream_without_frame_boundaries_is_refused(self):
+        # 9 MiB with no "\n\n": growing the buffer forever would be an
+        # unbounded allocation on a small host.
+        chunks = [b"x" * (1024 * 1024)] * 9
+        with self.assertRaises(RuntimeFailure) as ctx:
+            list(_iter_sse_frames(_ChunkedResponse(chunks)))
+        self.assertIn("not SSE", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -148,34 +148,20 @@ def reload_predicate(current: dict[str, Any],
 
 
 def _default_ram_gb() -> float | None:
+    """Available RAM in GB, via the one honest platform probe.
+
+    This used to duplicate the probe and read SC_AVPHYS_PAGES on POSIX,
+    which counts only free pages (page cache excluded) and could report a
+    4 GB box as ~0.4 GB - enough to force constrained mode for no reason.
+    hardware._ram uses MemAvailable on Linux and free+inactive+purgeable on
+    macOS, the same quantities the C engine budgets against.
+    """
     try:
-        if os.name == "nt":  # pragma: no cover - exercised on Windows hosts
-            import ctypes
-
-            class MEMORYSTATUSEX(ctypes.Structure):
-                _fields_ = [("dwLength", ctypes.c_ulong),
-                            ("dwMemoryLoad", ctypes.c_ulong),
-                            ("ullTotalPhys", ctypes.c_ulonglong),
-                            ("ullAvailPhys", ctypes.c_ulonglong),
-                            ("ullTotalPageFile", ctypes.c_ulonglong),
-                            ("ullAvailPageFile", ctypes.c_ulonglong),
-                            ("ullTotalVirtual", ctypes.c_ulonglong),
-                            ("ullAvailVirtual", ctypes.c_ulonglong),
-                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-
-            stat = MEMORYSTATUSEX()
-            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(  # type: ignore[attr-defined]
-                    ctypes.byref(stat)):
-                return round(stat.ullAvailPhys / (1024 ** 3), 1)
-        else:
-            pages = os.sysconf("SC_AVPHYS_PAGES")
-            page_size = os.sysconf("SC_PAGE_SIZE")
-            if pages > 0 and page_size > 0:
-                return round(pages * page_size / (1024 ** 3), 1)
-    except (OSError, ValueError, AttributeError):
+        from .hardware import probe
+        available = (probe().get("ram") or {}).get("available_gb")
+    except Exception:  # noqa: BLE001 - memory posture is advisory, never fatal
         return None
-    return None
+    return round(float(available), 1) if available is not None else None
 
 
 def _hwinfo() -> dict[str, Any]:

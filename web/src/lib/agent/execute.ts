@@ -13,9 +13,17 @@ import { AGENT_TOOL_NAMES } from "./tools"
 import { detectLocalServerUrl, formatListOutput, formatProcOutput, summarizeWrite } from "./ui"
 import { gatewayWebFetch, validateFetchUrl, validateLocalPreviewUrl } from "./webfetch"
 
-/* Cap the text handed back to the model so one huge page cannot blow the
-   context window; the gateway's own 512 KB cap is the hard ceiling. */
-const WEB_FETCH_OUTPUT_CAP = 60_000
+/* Cap the text handed back to the model so one huge file or page cannot blow
+   the context window. 16k chars is roughly 4k tokens: with the agent's 8k
+   output budget and the small contexts local models often have, a bigger
+   tool result would leave no room for the model to answer at all. */
+const MODEL_OUTPUT_CAP = 16_000
+
+function capForModel(text: string, what: string): string {
+  if (text.length <= MODEL_OUTPUT_CAP) return text
+  const omitted = text.length - MODEL_OUTPUT_CAP
+  return `${text.slice(0, MODEL_OUTPUT_CAP)}\n[${omitted} characters of ${what} omitted to fit the model context]`
+}
 
 export interface ExecutorOptions {
   /* Gateway base URL (…/v1) and optional key for web_fetch. */
@@ -73,7 +81,7 @@ function refuseUnsafeGit(argv: string[]): string | null {
     return null
   }
   if (sub === "remote" && (rest.length === 0 || rest.every((flag) => flag === "-v" || flag === "--verbose"))) return null
-  return `refused: only read-only git subcommands are allowed (status, diff, log, show, blame, ls-files, rev-parse, branch, remote -v, shortlog) — got '${sub}'`
+  return `refused: only read-only git subcommands are allowed (status, diff, log, show, blame, ls-files, rev-parse, branch, remote -v, shortlog, describe) — got '${sub}'`
 }
 
 export function createAgentExecutor(root: string | null, options: ExecutorOptions): ToolExecutor {
@@ -89,7 +97,8 @@ export function createAgentExecutor(root: string | null, options: ExecutorOption
         case "fs_read": {
           const path = needString(args, "path")
           const result = await agentFsRead(requireRoot(), path)
-          const output = result.truncated ? `${result.content}\n[file truncated at the read cap]` : result.content
+          const raw = result.truncated ? `${result.content}\n[file truncated at the read cap]` : result.content
+          const output = capForModel(raw, "file text")
           return { ok: true, output, data: { path: result.path, size: result.size, truncated: result.truncated } }
         }
         case "fs_list": {
@@ -168,9 +177,7 @@ export function createAgentExecutor(root: string | null, options: ExecutorOption
               data: { url: check.url, status: result.status },
             }
           }
-          const text = result.text.length > WEB_FETCH_OUTPUT_CAP
-            ? `${result.text.slice(0, WEB_FETCH_OUTPUT_CAP)}… [page text truncated at the tool cap]`
-            : result.text
+          const text = capForModel(result.text, "page text")
           const notes: string[] = []
           if (result.finalUrl && result.finalUrl !== check.url) notes.push(`[redirected to ${result.finalUrl}]`)
           if (result.truncated) notes.push("[the page was larger than the 512 KB fetch cap; the rest was discarded]")

@@ -319,7 +319,13 @@ class LlamaCppRuntime:
             self._cancelled = False  # a cancel only applies to its generation
             resp = self._post("/v1/chat/completions", payload, timeout=600.0)
             try:
-                raw = resp.read()
+                raw = resp.read(_MAX_BODY_BYTES + 1)
+                if len(raw) > _MAX_BODY_BYTES:
+                    raise RuntimeError(
+                        "the backend response exceeded the "
+                        f"{_MAX_BODY_BYTES // (1024 * 1024)} MiB cap; lower "
+                        "max_tokens or use streaming",
+                        detail=f"read at least {len(raw)} bytes")
             except OSError as exc:
                 if self._cancelled:
                     raise GenerationCancelled() from exc
@@ -353,6 +359,14 @@ class LlamaCppRuntime:
                 self._release(resp)
 
 
+# A backend that ignores max_tokens (or a runaway generation) must not be able
+# to allocate without bound on the gateway host: 256 MiB is far beyond any
+# legitimate non-streaming answer, and a single SSE frame past 8 MiB means the
+# stream is not SSE at all (see _iter_sse_frames).
+_MAX_BODY_BYTES = 256 * 1024 * 1024
+_MAX_FRAME_BYTES = 8 * 1024 * 1024
+
+
 def _iter_sse_frames(resp: Any) -> Iterator[bytes]:
     """Yield complete ``data: ...\\n\\n`` frames from an SSE response."""
     buffer = b""
@@ -367,6 +381,14 @@ def _iter_sse_frames(resp: Any) -> Iterator[bytes]:
                 break
             frame, buffer = buffer[:idx + 2], buffer[idx + 2:]
             yield frame
+        # Complete frames are drained above, so what is left is one partial
+        # frame: past the cap it can never become a frame, and growing the
+        # buffer would be an unbounded allocation on a small host.
+        if len(buffer) > _MAX_FRAME_BYTES:
+            raise RuntimeError(
+                "the backend stream is not SSE: no frame boundary in "
+                f"{_MAX_FRAME_BYTES // (1024 * 1024)} MiB of data",
+                detail=buffer[:200].decode("utf-8", "replace"))
     if buffer.strip():
         if not buffer.endswith(b"\n"):
             buffer += b"\n"

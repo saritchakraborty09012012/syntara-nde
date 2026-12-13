@@ -41,6 +41,27 @@ function handleChat(body: ChatBody, res: ServerResponse) {
     .map((spec) => (spec as { function?: { name?: string } })?.function?.name)
     .filter((name): name is string => typeof name === "string")
 
+  if (body.model === "no-tools-model") {
+    /* Mimics an engine family whose renderer rejects `tools` with 400:
+       the agent must retry without them and use the JSON fence protocol. */
+    if (tools.length) {
+      json(res, 400, {
+        error: {
+          message: "Tool use is not wired up for the test engine yet.",
+          param: "tools",
+          code: "unsupported_parameter",
+        },
+      })
+      return
+    }
+    if (toolResults.length === 0) {
+      json(res, 200, finalReply('```json\n{"tool": "proc_run", "args": {"argv": ["git", "status"]}}\n```'))
+      return
+    }
+    json(res, 200, finalReply("fallback tool ran"))
+    return
+  }
+
   if (toolNames.includes("fs_read")) {
     /* Native dialect: emit an OpenAI tool_calls round, then answer from
        whatever the tool reported back. */
@@ -100,6 +121,10 @@ function handle(req: IncomingMessage, res: ServerResponse) {
         return
       }
       if (body.model !== "test-model") {
+        if (body.model === "no-tools-model") {
+          handleChat(body, res)
+          return
+        }
         json(res, 404, { error: { message: "model_not_found" } })
         return
       }
@@ -230,5 +255,37 @@ describe("agent loop vs mock gateway", () => {
     expect(result.status).toBe("done")
     expect(result.text).toBe("Command finished clean.")
     expect(executed).toEqual([{ argv: ["git", "status"] }])
+  })
+
+  it("retries without tools when the engine rejects them, then uses the JSON protocol", async () => {
+    requestsSeen = []
+    const executed: string[] = []
+    const result = await runAgentLoop({
+      baseUrl,
+      model: "no-tools-model",
+      systemPrompt: "sys",
+      task: "do it",
+      tools: [def("proc_run")],
+      executor: {
+        bound: () => true,
+        execute: async (name) => {
+          executed.push(name)
+          return { ok: true, output: "ok" }
+        },
+      },
+      askPermission: async () => "once",
+      projectId: "p1",
+      sessionGrants: new Set<string>(),
+      grantStore: memoryStore(),
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+    })
+    expect(result.status).toBe("done")
+    expect(result.text).toBe("fallback tool ran")
+    expect(executed).toEqual(["proc_run"])
+    /* First request carried tools and was rejected; the retry and every
+       later step went without them. */
+    expect(requestsSeen[0].tools?.length).toBe(1)
+    expect(requestsSeen.slice(1).every((request) => !request.tools?.length)).toBe(true)
   })
 })

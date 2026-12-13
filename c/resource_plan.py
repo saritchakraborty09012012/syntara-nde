@@ -1068,8 +1068,15 @@ def build_plan(model, ram_gb=0, context=4096, gpu_indices=None, vram_gb=0,
             ram_budget = info["dense_bytes"] + runtime_bytes + ram_expert_bytes
         else:
             ram_budget = int(ram_gb * GB) if ram_gb > 0 else int(available_memory * 0.88)
-        if ram_budget < 4 * GB:
-            ram_budget = 8 * GB if not placement_unified else max(0, ram_budget)
+        # Keep the measured/requested budget honest even when it is small.
+        # Inflating a sub-4 GB budget to 8 GB (the old non-unified branch)
+        # sized the expert cache for memory that is not there, exported
+        # RAM_GB=8 to the engine on a 4 GB host, and made `syntara doctor`
+        # contradict the very plan it printed. The cap<1 context clamp and
+        # the small-budget warning in build_plan() below are the honest
+        # failure path; unified placement already derived its budget from
+        # the shared pool above, so it only ever needed the same floor at 0.
+        ram_budget = max(0, ram_budget)
         cache_bytes = max(0, ram_budget - info["dense_bytes"] - runtime_bytes)
         cap = int(cache_bytes // per_cap) if per_cap else 0
         if geom.configured_experts:
@@ -1131,6 +1138,14 @@ def build_plan(model, ram_gb=0, context=4096, gpu_indices=None, vram_gb=0,
             f"{format_bytes(ram_budget)} because the GPU shares physical memory")
     if cap < 1:
         warnings.append("RAM budget cannot hold one expert slot per sparse layer")
+    if ram_budget < 4 * GB:
+        # The budget was NOT inflated to compensate (see place()): say what
+        # a small measured budget means and how to get a bigger one, instead
+        # of letting a too-small cache surface only as a slow disk-bound run.
+        warnings.append(
+            f"RAM budget is small ({format_bytes(ram_budget)}): the expert "
+            "cache will be minimal; close other applications to free RAM, "
+            "or use a smaller quantization, if the model does not fit")
     if context_info["clamped"]:
         warnings.append(
             f"context was reduced from {context} to {context_info['granted']} tokens "
