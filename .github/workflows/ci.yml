@@ -415,7 +415,11 @@ jobs:
 
   engine-cuda-syntax:
     name: CUDA syntax check
-    runs-on: ubuntu-latest
+    # NOT ubuntu-latest: the CUDA 12.6 repo the toolkit action configures has
+    # no cuda-nvcc-12-6 for 26.04 ("resolute"), so the install step died with
+    # "Unable to locate package". 24.04 is the LTS the action supports; move
+    # this only together with a CUDA version the new runner actually ships.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install CUDA toolkit (compiler only)
