@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **`syntara fit` - a hardware-aware fitting system for GGUF models.** It
+  reads the model's metadata and this machine's available RAM, keeps the
+  model untouched when it fits, and only when it does not requantizes to the
+  largest rung of the Q4_K_M → Q3_K_M → Q2_K ladder that does. The output is a
+  new sibling file: the source is never modified, the working buffer is
+  bounded so it runs on a 4 GB host, disk space is checked first, and the
+  result is verified before it is reported. A 4 GB laptop and a data centre
+  take the same path - the hardware decides, not a hard-coded default.
+
 ### Fixed
 
 - **Agent runs finish instead of looping on code answers.** The tool-call
