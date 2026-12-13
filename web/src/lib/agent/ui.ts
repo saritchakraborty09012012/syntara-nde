@@ -5,7 +5,7 @@
    line diff for write previews, and human wording for interruption
    reasons. Kept out of App.tsx so it can be unit tested directly. */
 
-import type { DirListResult, FileWriteResult, ProcRunResult } from "../agent-tools"
+import type { DirListResult, FileEditResult, FileWriteResult, GlobResult, GrepResult, ProcRunResult } from "../agent-tools"
 
 export function summarizeArgs(name: string, args: Record<string, unknown>): string {
   switch (name) {
@@ -13,7 +13,19 @@ export function summarizeArgs(name: string, args: Record<string, unknown>): stri
     case "fs_list":
       return typeof args.path === "string" && args.path.trim() ? args.path : "(project root)"
     case "fs_write":
+    case "fs_edit":
       return typeof args.path === "string" && args.path ? args.path : "(missing path)"
+    case "fs_grep": {
+      const pattern = typeof args.pattern === "string" && args.pattern ? args.pattern : "(missing pattern)"
+      const scope = typeof args.path === "string" && args.path.trim() ? ` in ${args.path}` : ""
+      const include = typeof args.include === "string" && args.include.trim() ? ` (${args.include})` : ""
+      const shown = `${pattern}${scope}${include}`
+      return shown.length > 96 ? `${shown.slice(0, 96)}…` : shown
+    }
+    case "fs_glob": {
+      const pattern = typeof args.pattern === "string" && args.pattern ? args.pattern : "(missing pattern)"
+      return pattern.length > 96 ? `${pattern.slice(0, 96)}…` : pattern
+    }
     case "proc_run": {
       const argv = Array.isArray(args.argv) ? args.argv.filter((part): part is string => typeof part === "string") : []
       if (!argv.length) return "(missing argv)"
@@ -90,6 +102,28 @@ export function formatProcOutput(result: ProcRunResult): string {
 
 export function summarizeWrite(result: FileWriteResult): string {
   return `wrote ${result.bytes} bytes to ${result.path}`
+}
+
+export function summarizeEdit(result: FileEditResult): string {
+  const times = result.replaced === 1 ? "1 occurrence" : `${result.replaced} occurrences`
+  return `replaced ${times} in ${result.path} (${result.bytes} bytes)`
+}
+
+/* Model-facing text of an fs_grep result: one `path:line: text` row per hit.
+   Truncation is stated rather than silently dropping the extra matches. */
+export function formatGrepOutput(result: GrepResult, pattern: string): string {
+  if (!result.matches.length) return `(no matches for '${pattern}')`
+  const lines = result.matches.map((match) => `${match.path}:${match.line}: ${match.text}`)
+  if (result.truncated) lines.push("[more lines matched; raise max_results or narrow the search]")
+  return lines.join("\n")
+}
+
+/* Model-facing text of an fs_glob result: one path per line. */
+export function formatGlobOutput(result: GlobResult, pattern: string): string {
+  if (!result.paths.length) return `(no paths match '${pattern}')`
+  const lines = [...result.paths]
+  if (result.truncated) lines.push("[more paths matched; raise max_results or narrow the pattern]")
+  return lines.join("\n")
 }
 
 export interface DiffLine {

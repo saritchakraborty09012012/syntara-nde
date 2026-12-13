@@ -32,6 +32,28 @@ export interface FileWriteResult {
   bytes: number
 }
 
+export interface FileEditResult {
+  path: string
+  replaced: number
+  bytes: number
+}
+
+export interface GrepMatch {
+  path: string
+  line: number
+  text: string
+}
+
+export interface GrepResult {
+  matches: GrepMatch[]
+  truncated: boolean
+}
+
+export interface GlobResult {
+  paths: string[]
+  truncated: boolean
+}
+
 export interface ProcRunResult {
   exitCode: number | null
   stdout: string
@@ -54,6 +76,37 @@ export const agentFsList = (root: string, path?: string): Promise<DirListResult>
 
 export const agentFsWrite = (root: string, path: string, content: string): Promise<FileWriteResult> =>
   invoke<FileWriteResult>("fs_write", { root, path, content })
+
+/** Exact-snippet edit; Rust refuses an empty or ambiguous `oldString`. */
+export const agentFsEdit = (
+  root: string,
+  path: string,
+  oldString: string,
+  newString: string,
+  replaceAll = false,
+): Promise<FileEditResult> =>
+  invoke<FileEditResult>("fs_edit", { root, path, oldString, newString, replaceAll })
+
+export interface GrepOptions {
+  path?: string
+  include?: string
+  maxResults?: number
+  caseSensitive?: boolean
+}
+
+/** Literal substring search (the shell has no regex dependency). */
+export const agentFsGrep = (root: string, pattern: string, options: GrepOptions = {}): Promise<GrepResult> =>
+  invoke<GrepResult>("fs_grep", {
+    root,
+    pattern,
+    path: options.path ?? null,
+    include: options.include ?? null,
+    maxResults: options.maxResults ?? null,
+    caseSensitive: options.caseSensitive ?? null,
+  })
+
+export const agentFsGlob = (root: string, pattern: string, maxResults?: number): Promise<GlobResult> =>
+  invoke<GlobResult>("fs_glob", { root, pattern, maxResults: maxResults ?? null })
 
 /** argv array only — the Rust side never involves a shell. */
 export const agentProcRun = (root: string, argv: string[], timeoutS?: number): Promise<ProcRunResult> =>

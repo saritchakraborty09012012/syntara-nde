@@ -28,7 +28,7 @@ from typing import Any, Iterator
 
 DEFAULT_CAPACITY = 1
 DEFAULT_MAX_QUEUE = 16
-DEFAULT_QUEUE_TIMEOUT = 20.0
+DEFAULT_QUEUE_TIMEOUT = 300.0
 
 
 class QueueFull(Exception):

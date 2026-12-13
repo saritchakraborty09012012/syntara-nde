@@ -15,8 +15,9 @@ export type PermissionDecision = "once" | "always" | "deny"
 
 /* Writes and process execution always ask, and so does web_fetch: a URL is
    an exfiltration channel (the model could append file contents read with
-   fs_read to the query string), so it never runs without consent. */
-export const GATED_TOOLS = ["fs_write", "proc_run", "web_fetch"] as const
+   fs_read to the query string), so it never runs without consent. fs_edit
+   mutates a file just like fs_write, so it is gated the same way. */
+export const GATED_TOOLS = ["fs_write", "fs_edit", "proc_run", "web_fetch"] as const
 
 export function isGated(tool: string): boolean {
   return (GATED_TOOLS as readonly string[]).includes(tool)

@@ -27,6 +27,8 @@ from typing import Any, Iterator
 from .base import GenerationCancelled, RuntimeNotAvailable, RuntimeError
 from .process import ManagedProcess, free_port, wait_until_healthy
 
+from ..hardware import physical_cores
+
 # Pinned release the installer script fetches; capabilities() reports it.
 PINNED_RELEASE = "b11321"
 BIN_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
@@ -79,11 +81,28 @@ def discover_binary() -> Path | None:
 def _translate(body: dict[str, Any]) -> dict[str, Any]:
     """Map the local API request body onto llama.cpp's accepted schema."""
     out = {k: v for k, v in body.items() if k not in _DROP_KEYS}
+    thinking = body.get("enable_thinking")
+    if isinstance(thinking, bool):
+        # Qwen3/3.5 templates read enable_thinking from chat_template_kwargs.
+        # Dropping the flag (as this used to) left thinking ON, so on a
+        # reasoning model a small output budget was spent entirely on
+        # reasoning_content and the answer came back empty.
+        kwargs = dict(out.get("chat_template_kwargs") or {})
+        kwargs.setdefault("enable_thinking", thinking)
+        out["chat_template_kwargs"] = kwargs
     for old, new in _RENAME_KEYS.items():
         if old in out:
             out[new] = out.pop(old)
     out.setdefault("model", "syntara")
     return out
+
+
+def _file_size_gb(path: str) -> float | None:
+    """Size of a file in GiB, or None when it cannot be read."""
+    try:
+        return os.path.getsize(path) / (1024 ** 3)
+    except OSError:
+        return None
 
 
 class LlamaCppRuntime:
@@ -113,12 +132,97 @@ class LlamaCppRuntime:
         self._cancelled = False
         # OOM ladder bookkeeping, surfaced through health().
         self.oom_attempts: list[int] = []
+        # Cached llama-server --help text (see _supported_flags).
+        self._help: str | None = None
 
     # ------------------------------------------------------------- lifecycle
 
     @property
     def loaded(self) -> bool:
         return self._proc is not None and self._proc.alive
+
+    def _model_gb(self) -> float | None:
+        return _file_size_gb(self.model_path)
+
+    def _available_gb(self) -> float | None:
+        try:
+            from ..hardware import probe
+            available = (probe().get("ram") or {}).get("available_gb")
+        except Exception:  # noqa: BLE001 - a probe failure must not block a load
+            return None
+        return float(available) if available is not None else None
+
+    def _repack_fits(self) -> bool:
+        """Whether llama.cpp may keep its repacked weight copy in RAM.
+
+        Repacking is a speed optimization that allocates a second,
+        CPU-friendly copy of most weights. On a host where the model barely
+        fits, that copy is the difference between running and a fatal OOM
+        (an 18 GB Q4 27B on a 15 GB machine asked for 9.6 GB more before it
+        had even loaded); --no-repack keeps the mmap layout instead.
+        """
+        model_gb = self._model_gb()
+        available = self._available_gb()
+        if model_gb is None or available is None:
+            return True
+        # Repack costs roughly another half of the weights; keep 2 GB for
+        # the OS, KV cache and compute buffers.
+        return model_gb * 1.55 + 2.0 <= available
+
+    def _supported_flags(self) -> str:
+        """The running binary's --help text (cached; '' when unreadable).
+
+        Optional flags are added only when the binary lists them:
+        SYNTARA_LLAMA_BIN may point at an older llama-server, and an
+        unknown flag makes it exit instead of ignoring it.
+        """
+        if self._help is None:
+            self._help = ""
+            if self._binary is not None:
+                try:
+                    out = subprocess.run(  # noqa: S603 - trusted argv
+                        [str(self._binary), "--help"], capture_output=True,
+                        text=True, timeout=15, **_no_window_kwargs())
+                    self._help = (out.stdout or "") + (out.stderr or "")
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        return self._help
+
+    def _server_argv(self, ctx: int) -> list[str]:
+        """Backend argv for one load attempt at context ``ctx``."""
+        argv = [
+            str(self._binary),
+            "-m", self.model_path,
+            "--host", "127.0.0.1",
+            "--port", str(self._port),
+            "-c", str(ctx),
+            "--api-key", self._api_key,
+            "--no-ui",
+        ]
+        if self.threads:
+            # Explicit only: measured on a Ryzen 5700U, llama.cpp at the
+            # logical count beat 8 physical threads by ~1.5x for both prefill
+            # and decode, so the server's own default is left alone.
+            argv += ["-t", str(self.threads), "-tb", str(self.threads)]
+        # The gateway serializes generations behind one lock, so a single KV
+        # slot is all this backend can use; auto-slot mode also switches on
+        # unified KV and multiplies the context pool.
+        argv += ["-np", "1"]
+        help_text = self._supported_flags()
+        tight = not self._repack_fits()
+        if tight:
+            argv.append("--no-repack")
+        if ctx >= 8192 or tight:
+            # q8_0 KV is near-lossless and halves the attention cache; at long
+            # agent contexts it is also faster (less KV traffic per token).
+            if not help_text or "--cache-type-k" in help_text:
+                argv += ["--cache-type-k", "q8_0",
+                         "--cache-type-v", "q8_0"]
+        if "--cache-ram" in help_text:
+            # b11321 defaults the saved-prompt pool to 8 GiB; on a tight host
+            # that silently competes with the mmap working set.
+            argv += ["--cache-ram", "0" if tight else "1024"]
+        return argv
 
     def load(self) -> None:
         if self.loaded:
@@ -142,17 +246,7 @@ class LlamaCppRuntime:
         for attempt, ctx in enumerate(ladder):
             self.context = ctx
             self._port = free_port()
-            argv = [
-                str(self._binary),
-                "-m", self.model_path,
-                "--host", "127.0.0.1",
-                "--port", str(self._port),
-                "-c", str(ctx),
-                "--api-key", self._api_key,
-                "--no-ui",
-            ]
-            if self.threads:
-                argv += ["-t", str(self.threads)]
+            argv = self._server_argv(ctx)
 
             proc = ManagedProcess(argv)
             proc.spawn()

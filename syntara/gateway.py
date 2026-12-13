@@ -18,6 +18,8 @@ import os
 import platform
 import re
 import secrets
+import select
+import socket
 import sys
 import threading
 import time
@@ -62,6 +64,13 @@ DEFAULT_CORS_ORIGINS = (
 )
 
 _PROFILE_WINDOW = 120
+
+# Chat requests that omit both max_tokens and max_completion_tokens get this
+# cap. llama.cpp's own default is "generate until the context ends", which on a
+# CPU-only host is minutes of every core busy for one request - the difference
+# between a slow answer and a machine that feels hung. The native gateway has
+# the same 1024 default (--max-tokens); a client that wants more asks for it.
+_DEFAULT_MAX_OUTPUT_TOKENS = 1024
 
 # POST /fetch (the agent's web_fetch tool): one bounded page fetch performed
 # by the gateway so the browser never talks to arbitrary hosts directly.
@@ -216,6 +225,7 @@ class HostGateway:
                  scheduler: Scheduler | None = None,
                  max_queue: int = DEFAULT_MAX_QUEUE,
                  queue_timeout: float = DEFAULT_QUEUE_TIMEOUT,
+                 max_tokens: int = _DEFAULT_MAX_OUTPUT_TOKENS,
                  idle_unload_s: float | None = None) -> None:
         self.entry = dict(entry)
         self.library = library
@@ -230,6 +240,7 @@ class HostGateway:
         self._model_ctx = self.entry.get("model", {}).get("context_length")
         self.context = int(context or min(4096, self._model_ctx or 4096))
         self._threads = threads
+        self.max_tokens = max(1, int(max_tokens))
         self._startup_timeout = startup_timeout
         self._runtime_factory = runtime_factory
         self.scheduler = scheduler or Scheduler(max_queue=max_queue,
@@ -893,10 +904,21 @@ class HostGateway:
         """Execute one admitted request (scheduler slot already held)."""
         started = time.monotonic()
         self._cancel.clear()  # a stop applies to the generation it overlaps
+        if "max_tokens" not in body and "max_completion_tokens" not in body:
+            body["max_tokens"] = self.max_tokens
         if body.get("stream"):
             respond.stream(self.runtime.stream(body))
         else:
-            result = self.runtime.chat(body)
+            cancel = getattr(self.runtime, "cancel", None)
+            monitor = (_DisconnectMonitor(respond.h.connection, cancel)
+                       if callable(cancel) else None)
+            if monitor is not None:
+                monitor.start()
+            try:
+                result = self.runtime.chat(body)
+            finally:
+                if monitor is not None:
+                    monitor.stop()
             self._record_turn(time.monotonic() - started,
                               result.get("usage") if isinstance(result, dict)
                               else None)
@@ -982,6 +1004,40 @@ class HostGateway:
         if model_id == self.served_model_id:
             return self.models_list()["data"][0]
         return None
+
+
+class _DisconnectMonitor(threading.Thread):
+    """Cancel the generation when the client closes the socket.
+
+    A non-streaming response writes nothing until it is finished, so a client
+    that gives up (request timeout, window closed) would otherwise leave the
+    backend generating at full CPU with the single scheduler slot held - the
+    "one request hangs the whole app" failure. Peeking is non-destructive: a
+    readable socket with an empty peek means an orderly close; bytes mean the
+    client pipelined another request and is still there.
+    """
+
+    def __init__(self, conn: Any, cancel: Callable[[], None]) -> None:
+        super().__init__(daemon=True, name="syntara-disconnect")
+        self._conn = conn
+        self._cancel = cancel
+        self._stop = threading.Event()
+
+    def run(self) -> None:
+        while not self._stop.wait(0.5):
+            try:
+                readable, _, _ = select.select([self._conn], [], [], 0)
+                if not readable:
+                    continue
+                if self._conn.recv(1, socket.MSG_PEEK) == b"":
+                    self._cancel()
+                    return
+            except (OSError, ValueError):
+                self._cancel()
+                return
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 class _Responder:
@@ -1083,8 +1139,12 @@ class _Responder:
                 pass
             return
         except (BrokenPipeError, ConnectionResetError, OSError):
-            # Client went away mid-generation; the runtime sees the closed
-            # response and stops. Not an error to report back to anyone.
+            # Client went away mid-generation. The runtime does NOT notice a
+            # closed response on its own (llama-server keeps generating into
+            # the dead socket), so stop it explicitly before returning.
+            cancel = getattr(self.g.runtime, "cancel", None)
+            if callable(cancel):
+                cancel()
             return
         except Exception as exc:  # noqa: BLE001 - backend failure mid-stream
             self.g.last_error = str(exc)

@@ -52,6 +52,15 @@ class _Models:
 
 
 class _Agents:
+    # Bounds on one model turn. A local model can degenerate into emitting the
+    # same call over and over (observed: 140 identical parallel calls from a
+    # 3B), which used to be executed in full: minutes of tool spam and then a
+    # context-overflow 400 on the next request. The step budget does not help,
+    # because it counts turns, not calls inside a turn.
+    MAX_CALLS_PER_STEP = 8
+    REPEAT_LIMIT = 3
+    MAX_TOOL_RESULT_CHARS = 8000
+
     """A small agent loop over the local chat/completions endpoint.
 
     If the model family opts into tool calls, the OpenAI-style ``tools``
@@ -65,7 +74,8 @@ class _Agents:
     def run(self, task: str, *, model: str | None = None, system: str | None = None,
             tools: dict[str, Callable[[dict[str, Any]], Any]] | None = None,
             tool_specs: list[dict[str, Any]] | None = None,
-            max_steps: int = 3, temperature: float = 0.2, max_tokens: int = 8192) -> dict[str, Any]:
+            max_steps: int = 3, temperature: float = 0.2, max_tokens: int = 2048,
+            enable_thinking: bool | None = None) -> dict[str, Any]:
         if not model:
             model = self._client.default_model()
         messages: list[dict[str, Any]] = []
@@ -74,6 +84,7 @@ class _Agents:
         messages.append({"role": "user", "content": task})
         specs = list(tool_specs) if tool_specs is not None else self._tool_specs(tools)
         steps = 0
+        repeats: dict[str, int] = {}
         while True:
             payload: dict[str, Any] = {
                 "model": model,
@@ -84,6 +95,11 @@ class _Agents:
             }
             if specs:
                 payload["tools"] = specs
+            if enable_thinking is not None:
+                # Reasoning models spend the output budget on
+                # reasoning_content before answering; the runtime forwards
+                # this into the model's chat template.
+                payload["enable_thinking"] = bool(enable_thinking)
             body = self._client._request("chat/completions", "POST", payload)
             try:
                 message = body["choices"][0]["message"]
@@ -94,6 +110,27 @@ class _Agents:
                 return {"task": task, "model": model, "steps": steps + 1,
                         "content": message.get("content"),
                         "usage": body.get("usage"), "tool_calls": []}
+            # Bound the work one turn can cause before executing anything.
+            signatures = []
+            for call in calls:
+                function = call.get("function") or {}
+                signatures.append(
+                    f"{function.get('name', '')}:"
+                    + json.dumps(self._tool_arguments(function), sort_keys=True,
+                                 default=str))
+            if len(calls) > self.MAX_CALLS_PER_STEP:
+                return {"task": task, "model": model, "steps": steps + 1,
+                        "content": message.get("content"),
+                        "usage": body.get("usage"), "tool_calls": calls,
+                        "interrupted": "too_many_tool_calls"}
+            if any(repeats.get(sig, 0) >= self.REPEAT_LIMIT
+                   for sig in signatures):
+                return {"task": task, "model": model, "steps": steps + 1,
+                        "content": message.get("content"),
+                        "usage": body.get("usage"), "tool_calls": calls,
+                        "interrupted": "tool_call_loop"}
+            for sig in signatures:
+                repeats[sig] = repeats.get(sig, 0) + 1
             if not tools or steps >= max_steps:
                 return {"task": task, "model": model, "steps": steps + 1,
                         "content": message.get("content"),
@@ -111,10 +148,16 @@ class _Agents:
                         result = handler(self._tool_arguments(function))
                     except Exception as exc:  # a tool reaching its limits must not kill the loop
                         result = {"error": f"{type(exc).__name__}: {exc}"}
+                text = json.dumps(result, ensure_ascii=False, default=str)
+                if len(text) > self.MAX_TOOL_RESULT_CHARS:
+                    # One big tool result can overflow a small model context
+                    # and kill the next turn with a backend 400.
+                    text = (text[:self.MAX_TOOL_RESULT_CHARS]
+                            + " … [tool result truncated to fit the model context]")
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.get("id") or f"call_{steps}_{name}",
-                    "content": json.dumps(result, ensure_ascii=False),
+                    "content": text,
                 })
             steps += 1
 

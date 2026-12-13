@@ -159,6 +159,23 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(body["turns"][0]["completion_tokens"], 2)
         self.assertGreaterEqual(body["turns"][0]["wall_s"], 0)
 
+    def test_omitted_max_tokens_gets_the_bounded_default(self):
+        # An absent cap used to reach llama.cpp as "generate until the context
+        # ends" - minutes of full-core work for one request on CPU.
+        gw = self.start_gateway()
+        self.post_json(gw, "/v1/chat/completions",
+                       {"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(self.last_runtime.chats[-1]["max_tokens"], 1024)
+        self.post_json(gw, "/v1/chat/completions",
+                       {"messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 7})
+        self.assertEqual(self.last_runtime.chats[-1]["max_tokens"], 7)
+        self.post_json(gw, "/v1/chat/completions",
+                       {"messages": [{"role": "user", "content": "hi"}],
+                        "max_completion_tokens": 9})
+        self.assertEqual(self.last_runtime.chats[-1]["max_completion_tokens"], 9)
+        self.assertNotIn("max_tokens", self.last_runtime.chats[-1])
+
     # --------------------------------------------------------------- models
 
     def test_models_list_and_get(self):

@@ -151,6 +151,23 @@ describe("runAgentLoop", () => {
     expect(run_.executed).toEqual([])
   })
 
+  it("refuses a turn with too many parallel tool calls", async () => {
+    const many: ChatOnceResult = {
+      content: null,
+      toolCalls: Array.from({ length: 9 }, (_, i) => ({
+        id: `c${i}`,
+        type: "function" as const,
+        function: { name: "fs_read", arguments: "{}" },
+      })),
+      finishReason: "tool_calls",
+      usage: usage(),
+    }
+    const run_ = await run({ script: [many] })
+    expect(run_.result.status).toBe("interrupted")
+    expect(run_.result.reason).toBe("too_many_tool_calls")
+    expect(run_.executed).toEqual([])
+  })
+
   it("accepts the JSON fallback format from a text-only model", async () => {    const run_ = await run({
       script: [
         textReply('I will look. ```json\n{"tool": "fs_read", "args": {"path": "a.ts"}}\n```'),

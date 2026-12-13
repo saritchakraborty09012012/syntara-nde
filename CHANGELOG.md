@@ -18,6 +18,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   required argument are refused rather than run with defaults, oversized
   file/page results are capped so they cannot overflow the context, and a
   permission or question prompt can no longer hang the run forever.
+- **Thinking models answer instead of reasoning past their budget.**
+  `enable_thinking` is now forwarded into the model's chat template (the
+  llama.cpp adapter used to drop it), so Qwen3-style models can be switched
+  to a direct answer; the agent loop also refuses turns with more than 8
+  parallel tool calls, stops repeating identical calls, and truncates
+  oversized tool results before they overflow a small context.
+- **A model that barely fits no longer dies on llama.cpp's repack copy.**
+  Weight repacking is disabled automatically when its second copy would not
+  fit in available RAM - an 18 GB Q4 model on a 15 GB machine failed with a
+  9.6 GB allocation error before it had loaded anything.
+- **A local model can no longer hang the app.** Chat requests that omit an
+  output cap now default to 1024 tokens (llama.cpp's default was "generate
+  until the context ends", minutes of every core busy on CPU), the gateway
+  cancels the backend when the client disconnects, the queue's default wait is
+  300 s instead of 20 s, and the agent loop refuses a turn with more than 8
+  parallel tool calls, stops repeating identical calls, and truncates
+  oversized tool results before they overflow a small context.
 - **Large downloads no longer stall or corrupt on slow links.** The QDM
   engine used a 60 s *total* request deadline (a healthy multi-GB segment was
   aborted and its progress discarded), never validated `206`/`Content-Range`

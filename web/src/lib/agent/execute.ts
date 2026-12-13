@@ -7,10 +7,27 @@
    are returned as honest `ok:false` results — the loop feeds them back to
    the model instead of crashing the run. */
 
-import { agentFsList, agentFsRead, agentFsWrite, agentProcRun, agentTodoSet } from "../agent-tools"
+import {
+  agentFsEdit,
+  agentFsGlob,
+  agentFsGrep,
+  agentFsList,
+  agentFsRead,
+  agentFsWrite,
+  agentProcRun,
+  agentTodoSet,
+} from "../agent-tools"
 import type { AgentEvent, ToolExecutor, ToolResult } from "./loop"
 import { AGENT_TOOL_NAMES } from "./tools"
-import { detectLocalServerUrl, formatListOutput, formatProcOutput, summarizeWrite } from "./ui"
+import {
+  detectLocalServerUrl,
+  formatGlobOutput,
+  formatGrepOutput,
+  formatListOutput,
+  formatProcOutput,
+  summarizeEdit,
+  summarizeWrite,
+} from "./ui"
 import { gatewayWebFetch, validateFetchUrl, validateLocalPreviewUrl } from "./webfetch"
 
 /* Cap the text handed back to the model so one huge file or page cannot blow
@@ -127,6 +144,54 @@ export function createAgentExecutor(root: string | null, options: ExecutorOption
             ok: true,
             output: summarizeWrite(result),
             data: { path: result.path, bytes: result.bytes, before, after: content },
+          }
+        }
+        case "fs_edit": {
+          const path = needString(args, "path")
+          const oldString =
+            typeof args.old_string === "string"
+              ? args.old_string
+              : (() => {
+                  throw new Error("missing 'old_string' argument")
+                })()
+          if (!oldString.length) throw new Error("'old_string' must not be empty")
+          const newString =
+            typeof args.new_string === "string"
+              ? args.new_string
+              : (() => {
+                  throw new Error("missing 'new_string' argument")
+                })()
+          const replaceAll = args.replace_all === true
+          const result = await agentFsEdit(requireRoot(), path, oldString, newString, replaceAll)
+          return {
+            ok: true,
+            output: summarizeEdit(result),
+            data: { path: result.path, replaced: result.replaced, bytes: result.bytes, replaceAll },
+          }
+        }
+        case "fs_grep": {
+          const pattern = needString(args, "pattern")
+          const path = typeof args.path === "string" && args.path.trim() ? args.path : undefined
+          const include = typeof args.include === "string" && args.include.trim() ? args.include : undefined
+          const maxResults =
+            typeof args.max_results === "number" && args.max_results > 0 ? Math.floor(args.max_results) : undefined
+          const caseSensitive = typeof args.case_sensitive === "boolean" ? args.case_sensitive : undefined
+          const result = await agentFsGrep(requireRoot(), pattern, { path, include, maxResults, caseSensitive })
+          return {
+            ok: true,
+            output: capForModel(formatGrepOutput(result, pattern), "search results"),
+            data: { matches: result.matches, truncated: result.truncated },
+          }
+        }
+        case "fs_glob": {
+          const pattern = needString(args, "pattern")
+          const maxResults =
+            typeof args.max_results === "number" && args.max_results > 0 ? Math.floor(args.max_results) : undefined
+          const result = await agentFsGlob(requireRoot(), pattern, maxResults)
+          return {
+            ok: true,
+            output: capForModel(formatGlobOutput(result, pattern), "glob results"),
+            data: { paths: result.paths, truncated: result.truncated },
           }
         }
         case "proc_run": {

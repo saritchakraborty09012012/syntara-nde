@@ -45,6 +45,54 @@ export const AGENT_TOOL_SPECS: ToolDefinition[] = [
     spec: {
       type: "function",
       function: {
+        name: "fs_grep",
+        description:
+          "Search text files under the project folder for a literal substring (not a regular expression) and return matching lines. Skips .git, node_modules, target, symlinks and binary files; files over 2 MB are ignored.",
+        parameters: {
+          type: "object",
+          properties: {
+            pattern: { type: "string", description: "Literal text to search for (at least one character)" },
+            path: { type: "string", description: "Folder to search, relative to the project root; empty = root" },
+            include: {
+              type: "string",
+              description: "Only search files whose name or project-relative path matches this glob, e.g. *.ts or src/**/*.rs",
+            },
+            max_results: {
+              type: "number",
+              description: "Maximum matching lines to return (default 200, max 1000)",
+            },
+            case_sensitive: { type: "boolean", description: "Match case-sensitively (default true)" },
+          },
+          required: ["pattern"],
+        },
+      },
+    },
+  },
+  {
+    spec: {
+      type: "function",
+      function: {
+        name: "fs_glob",
+        description:
+          "List files and folders whose project-relative path matches a glob. Supports *, ? inside one folder and ** across folders (e.g. **/*.ts). Skips .git, node_modules, target and symlinks.",
+        parameters: {
+          type: "object",
+          properties: {
+            pattern: { type: "string", description: "Glob relative to the project root, e.g. src/**/*.rs or **/*.ts" },
+            max_results: {
+              type: "number",
+              description: "Maximum paths to return (default 500, max 2000)",
+            },
+          },
+          required: ["pattern"],
+        },
+      },
+    },
+  },
+  {
+    spec: {
+      type: "function",
+      function: {
         name: "fs_write",
         description: "Create or overwrite a UTF-8 text file inside the project folder. Asks permission first.",
         parameters: {
@@ -54,6 +102,29 @@ export const AGENT_TOOL_SPECS: ToolDefinition[] = [
             content: { type: "string", description: "Full text content to write" },
           },
           required: ["path", "content"],
+        },
+      },
+    },
+  },
+  {
+    spec: {
+      type: "function",
+      function: {
+        name: "fs_edit",
+        description:
+          "Replace exact text in a UTF-8 file inside the project folder (written atomically). old_string must appear exactly once unless replace_all is true; an empty old_string is refused. Asks permission first.",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "File path relative to the project root" },
+            old_string: { type: "string", description: "Exact text to find; include enough context to be unique" },
+            new_string: { type: "string", description: "Replacement text (empty deletes the match)" },
+            replace_all: {
+              type: "boolean",
+              description: "Replace every occurrence instead of requiring a unique match (default false)",
+            },
+          },
+          required: ["path", "old_string", "new_string"],
         },
       },
     },
@@ -243,13 +314,23 @@ export const AGENT_TOOL_NAMES: string[] = AGENT_TOOL_SPECS.map((tool) => tool.sp
     Everything else needs the desktop shell AND a project folder. */
 export const FRONTEND_TOOL_NAMES = ["web_fetch", "ask_user", "submit_plan", "preview_open", "preview_reload", "console_read"]
 
-/* Plan/read-only surface: local reads plus web_fetch and the interaction
-    tools. Writes, processes, git and sub-agents stay in the full set. */
-export const READ_ONLY_TOOL_NAMES = ["fs_read", "fs_list", "todo", "web_fetch", "submit_plan", "ask_user"]
+/* Plan/read-only surface: local reads and searches plus web_fetch and the
+    interaction tools. Writes, processes, git and sub-agents stay in the full
+    set. */
+export const READ_ONLY_TOOL_NAMES = [
+  "fs_read",
+  "fs_list",
+  "fs_grep",
+  "fs_glob",
+  "todo",
+  "web_fetch",
+  "submit_plan",
+  "ask_user",
+]
 
 /* The sub-agent gets a tighter read-only set of its own: no todo (the
    parent owns the list) and no nested sub-agents. */
-export const SUBAGENT_TOOL_NAMES = ["fs_read", "fs_list", "web_fetch"]
+export const SUBAGENT_TOOL_NAMES = ["fs_read", "fs_list", "fs_grep", "fs_glob", "web_fetch"]
 
 /* Mode decides which specs bind before the permission gate runs. Desktop
     tools are dropped honestly when the shell (or the project folder) is

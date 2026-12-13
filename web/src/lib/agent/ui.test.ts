@@ -3,11 +3,14 @@ import { describe, expect, it } from "vitest"
 import {
   detectLocalServerUrl,
   diffLines,
+  formatGlobOutput,
+  formatGrepOutput,
   formatListOutput,
   formatProcOutput,
   interruptedMessage,
   previewOutput,
   summarizeArgs,
+  summarizeEdit,
   summarizeWrite,
 } from "@/lib/agent/ui"
 
@@ -46,6 +49,55 @@ describe("summarizeArgs", () => {
     expect(summarizeArgs("todo", {})).toBe("0 item(s)")
     expect(summarizeArgs("memory_write", { title: "t", body: "b" })).toBe("title, body")
     expect(summarizeArgs("memory_write", {})).toBe("—")
+  })
+})
+
+describe("search and edit presentation", () => {
+  it("summarizes grep, glob and edit arguments", () => {
+    expect(summarizeArgs("fs_grep", { pattern: "useState" })).toBe("useState")
+    expect(summarizeArgs("fs_grep", { pattern: "TODO", path: "src" })).toBe("TODO in src")
+    expect(summarizeArgs("fs_grep", { pattern: "x", include: "*.ts" })).toBe("x (*.ts)")
+    expect(summarizeArgs("fs_grep", {})).toBe("(missing pattern)")
+    expect(summarizeArgs("fs_glob", { pattern: "**/*.ts" })).toBe("**/*.ts")
+    expect(summarizeArgs("fs_glob", {})).toBe("(missing pattern)")
+    expect(summarizeArgs("fs_edit", { path: "src/app.ts" })).toBe("src/app.ts")
+    expect(summarizeArgs("fs_edit", {})).toBe("(missing path)")
+  })
+
+  it("formats grep matches with file:line rows and a truncation note", () => {
+    expect(formatGrepOutput({ matches: [], truncated: false }, "needle")).toBe("(no matches for 'needle')")
+    const text = formatGrepOutput(
+      {
+        matches: [
+          { path: "src/app.ts", line: 3, text: "const x = 1" },
+          { path: "src/lib.ts", line: 9, text: "const y = 2" },
+        ],
+        truncated: true,
+      },
+      "const",
+    )
+    expect(text).toBe(
+      "src/app.ts:3: const x = 1\nsrc/lib.ts:9: const y = 2\n[more lines matched; raise max_results or narrow the search]",
+    )
+  })
+
+  it("formats glob paths and honest empty/truncated states", () => {
+    expect(formatGlobOutput({ paths: [], truncated: false }, "*.rs")).toBe("(no paths match '*.rs')")
+    expect(formatGlobOutput({ paths: ["src/a.ts", "src/b.ts"], truncated: false }, "**/*.ts")).toBe(
+      "src/a.ts\nsrc/b.ts",
+    )
+    expect(formatGlobOutput({ paths: ["src/a.ts"], truncated: true }, "**/*.ts")).toContain(
+      "[more paths matched; raise max_results or narrow the pattern]",
+    )
+  })
+
+  it("summarizes an edit with occurrence and size counts", () => {
+    expect(summarizeEdit({ path: "a.ts", replaced: 1, bytes: 42 })).toBe(
+      "replaced 1 occurrence in a.ts (42 bytes)",
+    )
+    expect(summarizeEdit({ path: "b.ts", replaced: 3, bytes: 90 })).toBe(
+      "replaced 3 occurrences in b.ts (90 bytes)",
+    )
   })
 })
 

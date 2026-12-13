@@ -183,6 +183,14 @@ def _cmd_chat(client: Syntara, args: argparse.Namespace) -> int:
 
 
 def _cmd_agents(client: Syntara, args: argparse.Namespace) -> int:
+    # One agent step is a full generation: on CPU-only hardware a long answer
+    # outlives the 60 s chat default, and the run would die with "timed out"
+    # while the backend kept working (the gateway now bounds the generation,
+    # but 1024 tokens at a few tok/s is still minutes). Keep the endpoint and
+    # key, raise only the wait.
+    if client.timeout < 600:
+        client = Syntara(base_url=client.base_url, api_key=client.api_key,
+                         timeout=600.0, data_dir=args.data_dir)
     result = client.agents.run(args.task, model=args.model, system=args.system,
                                max_steps=args.max_steps, temperature=args.temperature)
     if args.json:

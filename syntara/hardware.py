@@ -165,11 +165,85 @@ def _ram() -> dict[str, Any]:
     return result
 
 
+def physical_cores() -> int | None:
+    """Physical CPU cores, or None when the platform cannot say.
+
+    SMT siblings share the execution units, so a decode loop sized to the
+    logical count is slower than one sized to the physical count (the C
+    engine measured this, #718). None means "do not guess": callers must
+    leave the scheduler default alone rather than derive logical // 2,
+    which is wrong on hybrid (P+E) CPUs.
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _GroupMask(ctypes.Structure):
+                _fields_ = [("Mask", ctypes.c_size_t)]
+
+            class _ProcessorCore(ctypes.Structure):
+                _fields_ = [("Flags", ctypes.c_ubyte),
+                            ("GroupMask", _GroupMask)]
+
+            class _Entry(ctypes.Structure):
+                _fields_ = [("Relationship", ctypes.c_uint),
+                            ("Size", ctypes.c_uint),
+                            ("Core", _ProcessorCore)]
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            length = ctypes.c_ulong(0)
+            kernel32.GetLogicalProcessorInformationEx(
+                0, None, ctypes.byref(length))
+            if not length.value:
+                return None
+            buffer = ctypes.create_string_buffer(length.value)
+            if not kernel32.GetLogicalProcessorInformationEx(
+                    0, buffer, ctypes.byref(length)):
+                return None
+            cores = 0
+            offset = 0
+            while offset < length.value:
+                entry = ctypes.cast(ctypes.byref(buffer, offset),
+                                   ctypes.POINTER(_Entry)).contents
+                if entry.Relationship == 0:  # RelationProcessorCore
+                    cores += 1
+                offset += entry.Size
+            return cores or None
+        except (AttributeError, OSError, ValueError):
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8",
+                      errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            return None
+        cores = set()
+        for block in text.split("\n\n"):
+            package = core = None
+            for line in block.splitlines():
+                if line.startswith("physical id"):
+                    package = line.split(":", 1)[-1].strip()
+                elif line.startswith("core id"):
+                    core = line.split(":", 1)[-1].strip()
+            if package is not None and core is not None:
+                cores.add((package, core))
+        return len(cores) or None
+    if sys.platform == "darwin":
+        out = _run(["sysctl", "-n", "hw.physicalcpu"], timeout=5)
+        try:
+            return int((out or "").strip()) or None
+        except ValueError:
+            return None
+    return None
+
+
 def _cpu() -> dict[str, Any]:
     info: dict[str, Any] = {
         "arch": platform.machine() or None,
         "name": platform.processor() or None,
         "cores_logical": os.cpu_count(),
+        "cores_physical": physical_cores(),
         "flags": [],
     }
     if sys.platform.startswith("linux"):

@@ -22,6 +22,12 @@ import {
 } from "../api"
 import { compactMessages, DEFAULT_COMPACT, type CompactOptions } from "./compact"
 import { buildRepairMessage, extractJsonToolCall, parseNativeArguments, REPAIR_LIMIT } from "./parse"
+
+/* One model turn must not be able to cause unbounded work. A degenerate local
+   model can emit dozens of parallel tool calls in a single response (observed:
+   72 from a 3B), and every one of them would be executed before the step
+   budget - which counts turns, not calls - is consulted. */
+const MAX_CALLS_PER_STEP = 8
 import {
   isGated,
   isGranted,
@@ -308,6 +314,10 @@ export async function runAgentLoop(options: LoopOptions): Promise<LoopResult> {
 
     /* --- native path: the runtime emitted OpenAI tool_calls ------------ */
     if (response.toolCalls.length > 0) {
+      if (response.toolCalls.length > MAX_CALLS_PER_STEP) {
+        options.onEvent({ type: "interrupted", reason: "too_many_tool_calls" })
+        return result("interrupted", response.content, "too_many_tool_calls", response.toolCalls)
+      }
       if (toolNames.length === 0) {
         options.onEvent({ type: "interrupted", reason: "tools_not_bound" })
         return result("interrupted", response.content, "tools_not_bound", response.toolCalls)

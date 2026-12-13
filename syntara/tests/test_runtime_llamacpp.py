@@ -12,9 +12,11 @@ tiny model from gguf_fixtures: spawn -> health -> chat -> stream -> unload.
 """
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from syntara.runtime import RuntimeNotAvailable
 from syntara.runtime.llama_cpp import (
@@ -41,6 +43,7 @@ class TranslateTest(unittest.TestCase):
                           "max_completion_tokens": 64,
                           "stream_options": {"include_usage": True}})
         self.assertNotIn("enable_thinking", out)
+        self.assertEqual(out["chat_template_kwargs"], {"enable_thinking": True})
         self.assertNotIn("cache_slot", out)
         self.assertEqual(out["max_tokens"], 64)
         self.assertNotIn("max_completion_tokens", out)
@@ -176,6 +179,65 @@ class RealBackendTest(unittest.TestCase):
         rt.unload()
         self.assertFalse(rt.loaded)
         self.assertIsNone(rt._proc)
+
+
+class RepackDecisionTest(unittest.TestCase):
+    """llama.cpp's repacked weight copy must not OOM a host that barely fits."""
+
+    def _fits(self, model_gb, available_gb):
+        rt = LlamaCppRuntime("m.gguf", binary="x")
+        with mock.patch("syntara.runtime.llama_cpp._file_size_gb",
+                        return_value=model_gb), \
+             mock.patch("syntara.hardware.probe",
+                        return_value={"ram": {"available_gb": available_gb}}):
+            return rt._repack_fits()
+
+    def test_repack_is_disabled_when_the_second_copy_would_not_fit(self):
+        # 18 GB Q4 on a 15 GB host: llama.cpp asked for 9.6 GB more and died.
+        self.assertFalse(self._fits(18, 9.8))
+
+    def test_repack_stays_on_when_there_is_room(self):
+        self.assertTrue(self._fits(5, 12.0))
+
+
+class ServerArgvTest(unittest.TestCase):
+    """The backend command line is where the speed/memory policy lives."""
+
+    def _argv(self, ctx=4096, threads=None, help_text="", repack=True):
+        rt = LlamaCppRuntime("m.gguf", binary="llama-server", threads=threads)
+        rt._port = 1234
+        rt._help = help_text
+        with mock.patch.object(rt, "_repack_fits", return_value=repack):
+            return rt._server_argv(ctx)
+
+    def test_threads_are_left_to_the_backend_unless_explicit(self):
+        # Measured on this Ryzen 5700U: the logical default beat 8 physical
+        # threads by ~1.5x, so no -t is invented.
+        argv = self._argv()
+        self.assertNotIn("-t", argv)
+        self.assertNotIn("-tb", argv)
+
+    def test_explicit_threads_win(self):
+        argv = self._argv(threads=3)
+        self.assertEqual(argv[argv.index("-t") + 1], "3")
+        self.assertEqual(argv[argv.index("-tb") + 1], "3")
+
+    def test_single_kv_slot_is_always_requested(self):
+        argv = self._argv()
+        self.assertEqual(argv[argv.index("-np") + 1], "1")
+
+    def test_kv_is_quantized_for_long_contexts_or_tight_hosts(self):
+        self.assertIn("--cache-type-k", self._argv(ctx=16384))
+        self.assertNotIn("--cache-type-k", self._argv(ctx=4096))
+        self.assertIn("--cache-type-k", self._argv(ctx=4096, repack=False))
+
+    def test_optional_flags_wait_for_binary_support(self):
+        # SYNTARA_LLAMA_BIN may point at an older build: an unknown flag is
+        # fatal to llama-server, so it is only added when --help lists it.
+        self.assertIn("--cache-ram",
+                      self._argv(help_text="usage: llama-server [--cache-ram N]"))
+        self.assertNotIn("--cache-ram",
+                         self._argv(help_text="usage: llama-server"))
 
 
 class _ChunkedResponse:
