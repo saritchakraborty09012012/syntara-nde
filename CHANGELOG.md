@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-14
+
+### Added
+
+- **Search Hugging Face for any GGUF model from the model hub.** The bundled
+  catalog is a build-time snapshot, so a model released afterwards could
+  never be installed. A search panel now queries the public Hugging Face API
+  live, lists a repository's GGUF files with sizes, and downloads the chosen
+  file through the same download engine into the same model folder.
+  Repository ids and file names are validated before they reach a URL or a
+  save path, and the desktop CSP allows only huggingface.co.
+
 ### Changed
 
 - **Agent mode carries an OpenCode-style operating prompt.** Adapted from
