@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Agent mode carries an OpenCode-style operating prompt.** Adapted from
+  OpenCode's default system prompt (MIT) to Syntara's identity, tool names and
+  this repository's conventions: concise output without preamble, act when
+  asked without surprising the user, search before guessing, mimic the
+  project's style, verify with the project's own checks, batch independent
+  tool calls, reference code as `file_path:line_number`. Kept compact because
+  every turn pays for it.
+
 ## [2.0.0] - 2026-12-13
 
 ### Added
